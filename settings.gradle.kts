@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "GorMediaCenterTV"
+rootProject.name = "GorMediaPlayerMobile"
 include(":app")

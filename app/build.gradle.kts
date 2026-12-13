@@ -8,11 +8,11 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.goryavrumyan.mediaplayertv"
+        applicationId = "com.goryavrumyan.mediaplayer"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0-tv"
+        versionCode = 4
+        versionName = "2.2.0"
     }
 
     buildTypes {

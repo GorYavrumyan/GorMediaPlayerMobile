@@ -2,9 +2,12 @@ package com.goryavrumyan.mediaplayer
 
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -55,7 +58,11 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.URL
 import java.text.Collator
 import java.util.Locale
@@ -72,6 +79,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accountsScreen: View
 
     // --- подключение
+    private lateinit var serversListContainer: LinearLayout
+    private lateinit var tvServersEmpty: TextView
+    private lateinit var btnScanServers: TextView
+    private lateinit var btnManualConnect: TextView
+    private lateinit var manualConnectPanel: View
+    private lateinit var btnCloseManualConnect: View
+    private lateinit var btnModeIp: TextView
+    private lateinit var ipInputGroup: View
     private lateinit var etServerUrl: EditText
     private lateinit var tvConnectStatus: TextView
     private lateinit var btnConnect: TextView
@@ -186,7 +201,7 @@ class MainActivity : AppCompatActivity() {
 
     // --- устройство и аккаунты
     private lateinit var deviceId: String
-    private var deviceNickname: String = "Android-TV"
+    private var deviceNickname: String = "Gor-Phone"
     private var currentAccountId: String = "default"
     private var currentAccountName: String = "Основной профиль"
     private var currentAccountAvatar: String = "🎬"
@@ -197,6 +212,13 @@ class MainActivity : AppCompatActivity() {
     private var isAccountReady: Boolean = false
 
     private val prefs by lazy { getSharedPreferences("gor_media_prefs", Context.MODE_PRIVATE) }
+    private val isTvDevice: Boolean by lazy {
+        val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType
+        uiMode == Configuration.UI_MODE_TYPE_TELEVISION ||
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    }
+    private val deviceTypeValue: String
+        get() = if (isTvDevice) "tv" else "phone"
 
     private val viewTitles = mapOf(
         KIND_VIDEO to Pair("Кинотеатр", "Видео, музыка и игры — с телефона или телевизора"),
@@ -274,14 +296,15 @@ class MainActivity : AppCompatActivity() {
             etServerUrl.setText(savedUrl)
             connectAndLoadLibrary(savedUrl, silent = true)
         }
+        discoverLanServers()
     }
 
     private fun initIdentityAndProfile() {
         deviceId = prefs.getString("device_id", null)?.takeIf { it.isNotBlank() }
-            ?: ("tv-" + UUID.randomUUID().toString()).also {
+            ?: ((if (isTvDevice) "tv-" else "phone-") + UUID.randomUUID().toString()).also {
                 prefs.edit().putString("device_id", it).apply()
             }
-        val defaultNick = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() } ?: "Android-TV"
+        val defaultNick = if (isTvDevice) (Build.MODEL?.trim()?.takeIf { it.isNotEmpty() } ?: "Android-TV") else (Build.MODEL?.trim()?.takeIf { it.isNotEmpty() } ?: "Gor-Phone")
         deviceNickname = prefs.getString("device_nickname", null)?.takeIf { it.isNotBlank() }
             ?: defaultNick.also {
                 prefs.edit().putString("device_nickname", it).apply()
@@ -312,6 +335,14 @@ class MainActivity : AppCompatActivity() {
         gameScreen = findViewById(R.id.gameScreen)
         accountsScreen = findViewById(R.id.accountsScreen)
 
+        serversListContainer = findViewById(R.id.serversListContainer)
+        tvServersEmpty = findViewById(R.id.tvServersEmpty)
+        btnScanServers = findViewById(R.id.btnScanServers)
+        btnManualConnect = findViewById(R.id.btnManualConnect)
+        manualConnectPanel = findViewById(R.id.manualConnectPanel)
+        btnCloseManualConnect = findViewById(R.id.btnCloseManualConnect)
+        btnModeIp = findViewById(R.id.btnModeIp)
+        ipInputGroup = findViewById(R.id.ipInputGroup)
         etServerUrl = findViewById(R.id.etServerUrl)
         tvConnectStatus = findViewById(R.id.tvConnectStatus)
         btnConnect = findViewById(R.id.btnConnect)
@@ -472,7 +503,7 @@ class MainActivity : AppCompatActivity() {
         put("avatar", currentAccountAvatar)
         put("game_id", currentGameId)
         put("device_id", deviceId)
-        put("device_type", "tv")
+        put("device_type", deviceTypeValue)
         put("nickname", deviceNickname)
         put("native_invites", true)
     }
@@ -531,6 +562,27 @@ class MainActivity : AppCompatActivity() {
 
         btnLoginByCreds.setOnClickListener {
             showManualLoginDialog()
+        }
+
+        btnScanServers.setOnClickListener {
+            discoverLanServers()
+        }
+
+        btnManualConnect.setOnClickListener {
+            manualConnectPanel.visibility = if (manualConnectPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            if (manualConnectPanel.visibility == View.VISIBLE) {
+                btnModeIp.requestFocus()
+            }
+        }
+
+        btnCloseManualConnect.setOnClickListener {
+            manualConnectPanel.visibility = View.GONE
+            btnManualConnect.requestFocus()
+        }
+
+        btnModeIp.setOnClickListener {
+            ipInputGroup.visibility = View.VISIBLE
+            etServerUrl.requestFocus()
         }
 
         btnConnect.setOnClickListener {
@@ -1155,6 +1207,158 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------ сеть
 
+    private data class DiscoveredServer(
+        val name: String,
+        val url: String
+    )
+
+    private fun discoverLanServers() {
+        runOnUiThread {
+            tvServersEmpty.visibility = View.VISIBLE
+            tvServersEmpty.text = "Ищем серверы в локальной сети…"
+        }
+        val saved = prefs.getString("server_url", "")?.trim() ?: ""
+
+        thread {
+            val found = LinkedHashMap<String, DiscoveredServer>()
+            var sock: DatagramSocket? = null
+            try {
+                sock = DatagramSocket()
+                sock.broadcast = true
+                sock.soTimeout = 350
+                val probe = "GMC_DISCOVER".toByteArray(Charsets.UTF_8)
+
+                val targets = LinkedHashSet<InetAddress>()
+                try {
+                    targets.add(InetAddress.getByName("255.255.255.255"))
+                } catch (_: Exception) {}
+                try {
+                    val ifaces = NetworkInterface.getNetworkInterfaces()
+                    while (ifaces != null && ifaces.hasMoreElements()) {
+                        val iface = ifaces.nextElement()
+                        if (!iface.isUp || iface.isLoopback) continue
+                        for (ia in iface.interfaceAddresses) {
+                            ia.broadcast?.let { targets.add(it) }
+                        }
+                    }
+                } catch (_: Exception) {}
+
+                for (addr in targets) {
+                    try {
+                        sock.send(DatagramPacket(probe, probe.size, addr, 45888))
+                    } catch (_: Exception) {}
+                }
+
+                val deadline = System.currentTimeMillis() + 1400L
+                val buf = ByteArray(2048)
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        val pkt = DatagramPacket(buf, buf.size)
+                        sock.receive(pkt)
+                        val text = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                        val obj = JSONObject(text)
+                        if (obj.optString("service") == "GorMediaCenter") {
+                            val port = obj.optInt("port", 8080)
+                            val hostIp = pkt.address?.hostAddress ?: ""
+                            val srvUrl = if (hostIp.isNotBlank()) "http://$hostIp:$port" else obj.optString("url", "")
+                            val srvName = obj.optString("name", "Gor Media Center").ifBlank { "Gor Media Center" }
+                            if (srvUrl.isNotBlank()) {
+                                found[srvUrl] = DiscoveredServer(srvName, srvUrl)
+                            }
+                        }
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { sock?.close() } catch (_: Exception) {}
+            }
+
+            if (saved.isNotBlank() && !found.containsKey(saved)) {
+                try {
+                    val raw = httpGet("$saved/api/health")
+                    if (!raw.isNullOrBlank()) {
+                        val obj = JSONObject(raw)
+                        if (obj.optBoolean("ok", false)) {
+                            val srvName = obj.optString("name", "Сохранённый сервер").ifBlank { "Сохранённый сервер" }
+                            found[saved] = DiscoveredServer(srvName, saved)
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+
+            val list = found.values.toList()
+            runOnUiThread {
+                renderDiscoveredServers(list)
+            }
+        }
+    }
+
+    private fun renderDiscoveredServers(servers: List<DiscoveredServer>) {
+        serversListContainer.removeAllViews()
+        if (servers.isEmpty()) {
+            tvServersEmpty.visibility = View.VISIBLE
+            tvServersEmpty.text = "Серверы не найдены. Убедитесь, что ПК запущен в той же Wi-Fi сети, или нажмите «Вручную»."
+            return
+        }
+        tvServersEmpty.visibility = View.GONE
+        for (srv in servers) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_tv_focus_row)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            val icon = TextView(this).apply {
+                text = "🖥️"
+                textSize = 22f
+                setPadding(0, 0, dp(12), 0)
+            }
+            val info = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val title = TextView(this).apply {
+                text = srv.name
+                setTextColor(getColor(R.color.text))
+                textSize = 15f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            val sub = TextView(this).apply {
+                text = srv.url
+                setTextColor(getColor(R.color.green))
+                textSize = 12f
+            }
+            val arrow = TextView(this).apply {
+                text = "Подключить →"
+                setTextColor(getColor(R.color.accent2))
+                textSize = 12f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            info.addView(title)
+            info.addView(sub)
+            row.addView(icon)
+            row.addView(info)
+            row.addView(arrow)
+            row.setOnClickListener {
+                etServerUrl.setText(srv.url)
+                manualConnectPanel.visibility = View.GONE
+                connectAndLoadLibrary(srv.url)
+            }
+            serversListContainer.addView(row)
+        }
+        if (connectScreen.visibility == View.VISIBLE && serversListContainer.childCount > 0) {
+            serversListContainer.getChildAt(0).requestFocus()
+        }
+    }
+
     private fun connectAndLoadLibrary(url: String, silent: Boolean = false) {
         btnConnect.isEnabled = false
         btnScanQr.isEnabled = false
@@ -1223,7 +1427,7 @@ class MainActivity : AppCompatActivity() {
         if (url.isBlank()) return
         val body = JSONObject().apply {
             put("device_id", deviceId)
-            put("device_type", "tv")
+            put("device_type", deviceTypeValue)
             put("nickname", deviceNickname)
             put("account_id", currentAccountId)
         }
@@ -1819,7 +2023,7 @@ class MainActivity : AppCompatActivity() {
         currentGameUrl = launchUrl
         showScreen(gameScreen)
         tvGameTitle.text = item.title
-        // На TV оставляем текущую альбомную ориентацию
+        if (!isTvDevice) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         gameWebView.loadUrl(launchUrl)
     }
@@ -1834,7 +2038,7 @@ class MainActivity : AppCompatActivity() {
         currentGameUrl = null
         currentGameId = ""
         currentGameTitle = ""
-        // На TV не сбрасываем ориентацию
+        if (!isTvDevice && !isFullscreen) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -1883,7 +2087,7 @@ class MainActivity : AppCompatActivity() {
                     put("account_id", accId)
                     put("device_id", devId)
                     put("nickname", accName)
-                    put("device_type", "tv")
+                    put("device_type", deviceTypeValue)
                     if (inGame) {
                         put("activity", JSONObject().apply {
                             put("game_id", gameIdSnapshot)
@@ -2291,7 +2495,6 @@ class MainActivity : AppCompatActivity() {
         }
         respondTransfer(transferId, true)
     }
-
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (playerScreen.visibility == View.VISIBLE) {
