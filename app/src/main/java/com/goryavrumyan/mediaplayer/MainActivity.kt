@@ -2119,8 +2119,8 @@ class MainActivity : AppCompatActivity() {
 
             runOnUiThread {
                 for (acc in knownAccounts) {
-                    if (acc.id != currentAccountId && addedIds.add(acc.id)) {
-                        addRecipientOption(acc.id, "${acc.avatar} ${acc.name}", false)
+                    if (acc.accountId != currentAccountId && addedIds.add(acc.accountId)) {
+                        addRecipientOption(acc.accountId, "${acc.avatar} ${acc.name}", false)
                     }
                 }
             }
