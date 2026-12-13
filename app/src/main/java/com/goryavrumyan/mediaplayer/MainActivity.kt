@@ -18,6 +18,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
@@ -185,7 +186,7 @@ class MainActivity : AppCompatActivity() {
 
     // --- устройство и аккаунты
     private lateinit var deviceId: String
-    private var deviceNickname: String = "Gor-Phone"
+    private var deviceNickname: String = "Android-TV"
     private var currentAccountId: String = "default"
     private var currentAccountName: String = "Основной профиль"
     private var currentAccountAvatar: String = "🎬"
@@ -277,10 +278,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun initIdentityAndProfile() {
         deviceId = prefs.getString("device_id", null)?.takeIf { it.isNotBlank() }
-            ?: ("phone-" + UUID.randomUUID().toString()).also {
+            ?: ("tv-" + UUID.randomUUID().toString()).also {
                 prefs.edit().putString("device_id", it).apply()
             }
-        val defaultNick = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() } ?: "Gor-Phone"
+        val defaultNick = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() } ?: "Android-TV"
         deviceNickname = prefs.getString("device_nickname", null)?.takeIf { it.isNotBlank() }
             ?: defaultNick.also {
                 prefs.edit().putString("device_nickname", it).apply()
@@ -471,7 +472,7 @@ class MainActivity : AppCompatActivity() {
         put("avatar", currentAccountAvatar)
         put("game_id", currentGameId)
         put("device_id", deviceId)
-        put("device_type", "phone")
+        put("device_type", "tv")
         put("nickname", deviceNickname)
         put("native_invites", true)
     }
@@ -1222,7 +1223,7 @@ class MainActivity : AppCompatActivity() {
         if (url.isBlank()) return
         val body = JSONObject().apply {
             put("device_id", deviceId)
-            put("device_type", "phone")
+            put("device_type", "tv")
             put("nickname", deviceNickname)
             put("account_id", currentAccountId)
         }
@@ -1818,7 +1819,7 @@ class MainActivity : AppCompatActivity() {
         currentGameUrl = launchUrl
         showScreen(gameScreen)
         tvGameTitle.text = item.title
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        // На TV оставляем текущую альбомную ориентацию
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         gameWebView.loadUrl(launchUrl)
     }
@@ -1833,7 +1834,7 @@ class MainActivity : AppCompatActivity() {
         currentGameUrl = null
         currentGameId = ""
         currentGameTitle = ""
-        if (!isFullscreen) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        // На TV не сбрасываем ориентацию
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -1882,7 +1883,7 @@ class MainActivity : AppCompatActivity() {
                     put("account_id", accId)
                     put("device_id", devId)
                     put("nickname", accName)
-                    put("device_type", "phone")
+                    put("device_type", "tv")
                     if (inGame) {
                         put("activity", JSONObject().apply {
                             put("game_id", gameIdSnapshot)
@@ -2289,6 +2290,49 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Не удалось скачать: ${e.message}", Toast.LENGTH_SHORT).show()
         }
         respondTransfer(transferId, true)
+    }
+
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (playerScreen.visibility == View.VISIBLE) {
+            val p = player
+            if (p != null) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        if (p.isPlaying) p.pause() else p.play()
+                        playerView.showController()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        val dur = p.duration
+                        val target = (p.currentPosition + 10_000L).let {
+                            if (dur > 0) it.coerceAtMost(dur) else it
+                        }
+                        p.seekTo(target)
+                        playerView.showController()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        p.seekTo((p.currentPosition - 10_000L).coerceAtLeast(0L))
+                        playerView.showController()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                        playRelative(1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                        playRelative(-1)
+                        return true
+                    }
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onResume() {

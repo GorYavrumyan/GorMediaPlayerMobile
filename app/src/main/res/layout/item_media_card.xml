@@ -5,6 +5,7 @@
     android:layout_height="wrap_content"
     android:clickable="true"
     android:focusable="true"
+    android:background="@drawable/bg_tv_focus_card"
     android:padding="7dp">
 
     <!-- Постер 2:3, как в десктопном и веб-интерфейсе -->
