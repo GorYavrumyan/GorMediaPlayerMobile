@@ -22,7 +22,10 @@ data class MediaItem(
 data class AccountProfile(
     val accountId: String,
     val name: String,
+    val login: String,
+    val avatar: String,
     val avatarColor: Int,
+    val hasPassword: Boolean,
     val isDefault: Boolean
 )
 
@@ -31,6 +34,12 @@ const val KIND_AUDIO = "audio"
 const val KIND_GAME = "game"
 
 val ACCENT_COLOR: Int = Color.parseColor("#7C5CFF")
+
+val AVATAR_OPTIONS = listOf("🎬", "🦊", "👾", "🚀", "🎧", "🐱", "🎮", "🌟", "👑", "🔥")
+val AVATAR_COLORS = listOf(
+    "#7C5CFF", "#3EA6FF", "#2BA640", "#FFCB05",
+    "#FF7F50", "#00C2B8", "#E84393", "#7BED9F"
+)
 
 fun kindLabel(kind: String): String = when (kind) {
     KIND_AUDIO -> "Аудио"
