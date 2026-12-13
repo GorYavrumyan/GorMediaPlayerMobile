@@ -159,6 +159,8 @@ class MainActivity : AppCompatActivity() {
     private fun setupPlayer() {
         player = ExoPlayer.Builder(this).build().also { exo ->
             playerView.player = exo
+            playerView.useController = true
+            playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             exo.addListener(object : Player.Listener {
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                     Toast.makeText(
