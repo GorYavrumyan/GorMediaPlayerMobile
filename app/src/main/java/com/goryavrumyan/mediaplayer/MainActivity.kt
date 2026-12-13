@@ -118,7 +118,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: MediaAdapter
     private val handler = Handler(Looper.getMainLooper())
 
-    // --- состояние (аналог state из веб-клиента)
+    // --- состояние
     private var baseUrl: String = ""
     private var allItems: List<MediaItem> = emptyList()
     private var loaded = false
@@ -482,7 +482,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Нажатие на индикатор «онлайн/офлайн» открывает настройки сервера
         statusPill.setOnClickListener {
             stopMediaAndGame()
             etDeviceNickname.setText(deviceNickname)
@@ -965,7 +964,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** org.json на Android превращает JSON null в строку "null" — обходим это. */
     private fun JSONObject.str(key: String): String =
         if (isNull(key)) "" else optString(key, "")
 
