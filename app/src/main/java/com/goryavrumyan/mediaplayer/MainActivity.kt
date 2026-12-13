@@ -1,6 +1,7 @@
 package com.goryavrumyan.mediaplayer
 
 import android.annotation.SuppressLint
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -10,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -24,13 +26,18 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.provider.OpenableColumns
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -72,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     // --- библиотека
     private lateinit var accountPill: View
     private lateinit var tvAccountPill: TextView
+    private lateinit var btnBurgerMenu: TextView
     private lateinit var btnRefresh: ImageView
     private lateinit var statusPill: View
     private lateinit var statusDot: View
@@ -147,13 +155,33 @@ class MainActivity : AppCompatActivity() {
     private var currentGameUrl: String? = null
     private var currentGameId: String = ""
     private var currentGameTitle: String = ""
+    private var activeInviteDialog: AlertDialog? = null
+    private var shownInviteId: String? = null
+    private var heartbeatInFlight: Boolean = false
+    private var activeTransferDialog: AlertDialog? = null
+    private var shownTransferId: String? = null
+    private var pendingPickedFileUri: Uri? = null
+    private var pendingPickedFileName: String = ""
+    private var pendingPickedFileSize: Long = -1L
+    private var onFilePickedCallback: ((Uri, String, Long) -> Unit)? = null
 
-    // Присутствие и приглашения в игры
-    @Volatile private var inForeground = false
-    @Volatile private var watcherStarted = false
-    private var inviteDialog: AlertDialog? = null
-    private var inviteDialogId: String? = null
-    private val handledInvites = mutableSetOf<String>()
+    private val pickFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        var name = "file.bin"
+        var size = -1L
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+            }
+        }
+        pendingPickedFileUri = uri
+        pendingPickedFileName = name
+        pendingPickedFileSize = size
+        onFilePickedCallback?.invoke(uri, name, size)
+    }
 
     // --- устройство и аккаунты
     private lateinit var deviceId: String
@@ -190,6 +218,13 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             saveProgress()
             handler.postDelayed(this, 5000)
+        }
+    }
+
+    private val heartbeatTicker = object : Runnable {
+        override fun run() {
+            sendPresenceHeartbeat()
+            handler.postDelayed(this, 3000)
         }
     }
 
@@ -283,6 +318,7 @@ class MainActivity : AppCompatActivity() {
 
         accountPill = findViewById(R.id.accountPill)
         tvAccountPill = findViewById(R.id.tvAccountPill)
+        btnBurgerMenu = findViewById(R.id.btnBurgerMenu)
         btnRefresh = findViewById(R.id.btnRefresh)
         statusPill = findViewById(R.id.statusPill)
         statusDot = findViewById(R.id.statusDot)
@@ -546,6 +582,10 @@ class MainActivity : AppCompatActivity() {
             }
             override fun afterTextChanged(s: Editable?) {}
         })
+
+        btnBurgerMenu.setOnClickListener { anchor ->
+            showBurgerMenu(anchor)
+        }
 
         btnRefresh.setOnClickListener {
             if (baseUrl.isNotEmpty()) {
@@ -1758,120 +1798,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ------------------------------------------------------------ присутствие и приглашения
-
-    /** Раз в 3 с сообщает серверу «я онлайн» и забирает входящие приглашения в игры. */
-    private fun startInviteWatcher() {
-        if (watcherStarted) return
-        watcherStarted = true
-        thread(name = "gor-presence", isDaemon = true) {
-            while (watcherStarted) {
-                val url = baseUrl
-                if (inForeground && url.isNotBlank()) {
-                    try { pollPresence(url) } catch (_: Exception) { }
-                }
-                try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
-            }
-        }
-    }
-
-    private fun pollPresence(url: String) {
-        val body = JSONObject().apply {
-            put("account_id", currentAccountId)
-            put("device_id", deviceId)
-            put("nickname", currentAccountName)
-            put("device_type", "phone")
-            put("activity", JSONObject().apply {
-                put("game_id", currentGameId)
-                put("title", currentGameTitle)
-            })
-        }
-        val raw = httpPostJson("$url/api/game/presence/heartbeat", body) ?: return
-        val invites = JSONObject(raw).optJSONArray("invites") ?: return
-        val pending = HashSet<String>()
-        for (i in 0 until invites.length()) pending.add(invites.getJSONObject(i).optString("invite_id"))
-        runOnUiThread {
-            val shownId = inviteDialogId
-            if (shownId != null && shownId !in pending) {
-                inviteDialog?.dismiss()
-                inviteDialog = null
-                inviteDialogId = null
-            }
-            if (inviteDialog == null) {
-                for (i in 0 until invites.length()) {
-                    val inv = invites.getJSONObject(i)
-                    if (inv.optString("invite_id") !in handledInvites) {
-                        showInviteDialog(inv)
-                        break
-                    }
-                }
-            }
-        }
-    }
-
-    private fun showInviteDialog(inv: JSONObject) {
-        if (isFinishing) return
-        val id = inv.optString("invite_id")
-        val fromName = inv.optJSONObject("from")?.optString("name").orEmpty().ifBlank { "Игрок" }
-        val title = inv.optString("title").ifBlank { "игру" }
-        inviteDialogId = id
-        inviteDialog = AlertDialog.Builder(this)
-            .setTitle("Приглашение в игру")
-            .setMessage("$fromName приглашает вас: $title")
-            .setCancelable(false)
-            .setPositiveButton("Принять") { _, _ ->
-                handledInvites.add(id); inviteDialog = null; inviteDialogId = null
-                respondInvite(inv, true)
-            }
-            .setNegativeButton("Отклонить") { _, _ ->
-                handledInvites.add(id); inviteDialog = null; inviteDialogId = null
-                respondInvite(inv, false)
-            }
-            .show()
-    }
-
-    private fun respondInvite(inv: JSONObject, accept: Boolean) {
-        val url = baseUrl
-        thread {
-            val body = JSONObject().apply {
-                put("invite_id", inv.optString("invite_id"))
-                put("account_id", currentAccountId)
-                put("device_id", deviceId)
-                put("accept", accept)
-            }
-            val res = httpPostJsonDetailed("$url/api/game/invites/respond", body)
-            if (!accept) return@thread
-            runOnUiThread {
-                if (res.first !in 200..299) {
-                    Toast.makeText(this, "Приглашение уже недоступно", Toast.LENGTH_SHORT).show()
-                    return@runOnUiThread
-                }
-                val join = try { JSONObject(res.second ?: "{}").optJSONObject("join") } catch (_: Exception) { null }
-                val gameId = join?.optString("game_id").orEmpty()
-                val code = join?.optString("room_code").orEmpty()
-                val item = allItems.firstOrNull { it.id == gameId && it.kind == KIND_GAME }
-                val gameUrl = item?.gameUrl
-                if (item == null || gameUrl.isNullOrBlank() || code.isBlank()) {
-                    Toast.makeText(this, "Эта игра не найдена на устройстве", Toast.LENGTH_LONG).show()
-                    return@runOnUiThread
-                }
-                openGame(item, gameUrl, mapOf("join_room" to code, "invite_id" to inv.optString("invite_id")))
-            }
-        }
-    }
-
     // ------------------------------------------------------------ игры
 
-    private fun openGame(item: MediaItem, rawUrl: String, extra: Map<String, String> = emptyMap()) {
+    private fun openGame(item: MediaItem, rawUrl: String, joinRoom: String? = null) {
         stopPlayer()
         currentGameId = item.id
         currentGameTitle = item.title
         val builder = Uri.parse(rawUrl).buildUpon()
             .appendQueryParameter("server", baseUrl)
             .appendQueryParameter("account_id", currentAccountId)
+            .appendQueryParameter("nickname", currentAccountName)
             .appendQueryParameter("game_id", item.id)
             .appendQueryParameter("device_id", deviceId)
-        extra.forEach { (k, v) -> builder.appendQueryParameter(k, v) }
+        if (!joinRoom.isNullOrBlank()) {
+            builder.appendQueryParameter("join_room", joinRoom)
+        }
         val launchUrl = builder.build().toString()
 
         currentGameUrl = launchUrl
@@ -1924,21 +1865,449 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private fun sendPresenceHeartbeat() {
+        val url = baseUrl
+        if (url.isEmpty() || !isAccountReady || heartbeatInFlight) return
+        heartbeatInFlight = true
+        val accId = currentAccountId
+        val accName = currentAccountName
+        val devId = deviceId
+        val inGame = gameScreen.visibility == View.VISIBLE && currentGameId.isNotBlank()
+        val gameIdSnapshot = currentGameId
+        val gameTitleSnapshot = currentGameTitle
+
+        thread {
+            try {
+                val body = JSONObject().apply {
+                    put("account_id", accId)
+                    put("device_id", devId)
+                    put("nickname", accName)
+                    put("device_type", "phone")
+                    if (inGame) {
+                        put("activity", JSONObject().apply {
+                            put("game_id", gameIdSnapshot)
+                            put("title", gameTitleSnapshot.ifBlank { "Игра" })
+                            put("room_code", "")
+                        })
+                    }
+                }
+                val raw = httpPostJson("$url/api/game/presence/heartbeat", body) ?: return@thread
+                val json = JSONObject(raw)
+
+                val invites = json.optJSONArray("invites")
+                if (invites == null || invites.length() == 0) {
+                    runOnUiThread {
+                        if (activeInviteDialog?.isShowing == true) {
+                            activeInviteDialog?.dismiss()
+                        }
+                        shownInviteId = null
+                    }
+                } else {
+                    val inv = invites.optJSONObject(0)
+                    val invId = inv?.optString("invite_id", "") ?: ""
+                    if (inv != null && invId.isNotBlank()) {
+                        val fromObj = inv.optJSONObject("from")
+                        val fromName = fromObj?.optString("name", "Игрок")?.ifBlank { "Игрок" } ?: "Игрок"
+                        val gameTitle = inv.optString("title", "Шахматы").ifBlank { "Шахматы" }
+                        val expiresIn = inv.optInt("expires_in", 30)
+
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            if (shownInviteId == invId && activeInviteDialog?.isShowing == true) return@runOnUiThread
+                            activeInviteDialog?.dismiss()
+                            shownInviteId = invId
+                            activeInviteDialog = AlertDialog.Builder(this)
+                                .setTitle("Приглашение в игру")
+                                .setMessage("$fromName приглашает вас в игру «$gameTitle» (осталось $expiresIn с).\nПринять и подключиться?")
+                                .setCancelable(false)
+                                .setPositiveButton("Принять") { _, _ ->
+                                    respondToGameInvite(invId, true)
+                                }
+                                .setNegativeButton("Отклонить") { _, _ ->
+                                    respondToGameInvite(invId, false)
+                                }
+                                .show()
+                        }
+                    }
+                }
+
+                val transfers = json.optJSONArray("transfers")
+                if (transfers != null && transfers.length() > 0) {
+                    val tr = transfers.optJSONObject(0)
+                    val trId = tr?.optString("transfer_id", "") ?: ""
+                    if (tr != null && trId.isNotBlank()) {
+                        val fromName = tr.optJSONObject("from")?.optString("name", "Участник")?.ifBlank { "Участник" } ?: "Участник"
+                        val filename = tr.optString("filename", "file").ifBlank { "file" }
+                        val sizeBytes = tr.optLong("size", 0L)
+                        val relUrl = tr.optString("url", "")
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            if (shownTransferId == trId && activeTransferDialog?.isShowing == true) return@runOnUiThread
+                            activeTransferDialog?.dismiss()
+                            shownTransferId = trId
+                            val sizeLabel = formatBytes(sizeBytes)
+                            activeTransferDialog = AlertDialog.Builder(this)
+                                .setTitle("Входящий файл")
+                                .setMessage("$fromName отправляет вам файл:\n$filename ($sizeLabel)\n\nСохранить на устройство?")
+                                .setCancelable(false)
+                                .setPositiveButton("Скачать") { _, _ ->
+                                    acceptAndDownloadTransfer(trId, relUrl, filename)
+                                }
+                                .setNegativeButton("Отклонить") { _, _ ->
+                                    respondTransfer(trId, false)
+                                }
+                                .show()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                heartbeatInFlight = false
+            }
+        }
+    }
+
+    private fun respondToGameInvite(inviteId: String, accept: Boolean) {
+        val url = baseUrl
+        if (url.isEmpty()) return
+        val accId = currentAccountId
+        thread {
+            val body = JSONObject().apply {
+                put("account_id", accId)
+                put("invite_id", inviteId)
+                put("accept", accept)
+            }
+            val resp = httpPostJsonDetailed("$url/api/game/invites/respond", body)
+            runOnUiThread {
+                shownInviteId = null
+                activeInviteDialog = null
+                if (!accept) return@runOnUiThread
+                val raw = resp.second
+                if (resp.first !in 200..299 || raw.isNullOrBlank()) {
+                    val msg = try {
+                        JSONObject(raw ?: "{}").optString("error", "Не удалось принять приглашение")
+                    } catch (_: Exception) {
+                        "Не удалось принять приглашение"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val join = JSONObject(raw).optJSONObject("join")
+                val roomCode = join?.optString("room_code", "") ?: ""
+                val targetGameId = join?.optString("game_id", "") ?: ""
+                val targetKey = join?.optString("game_key", "") ?: ""
+                val targetItem = allItems.firstOrNull {
+                    it.kind == KIND_GAME && it.id == targetGameId && !it.gameUrl.isNullOrBlank()
+                } ?: allItems.firstOrNull {
+                    it.kind == KIND_GAME && !it.gameUrl.isNullOrBlank() &&
+                        (it.title.contains("шахмат", ignoreCase = true) ||
+                            (targetKey.isNotBlank() && it.id.contains(targetKey, ignoreCase = true)))
+                } ?: allItems.firstOrNull {
+                    it.kind == KIND_GAME && !it.gameUrl.isNullOrBlank()
+                }
+                val gameUrl = targetItem?.gameUrl
+                if (targetItem != null && !gameUrl.isNullOrBlank() && roomCode.isNotBlank()) {
+                    openGame(targetItem, gameUrl, joinRoom = roomCode)
+                } else {
+                    Toast.makeText(this, "Игра не найдена в медиатеке", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun showBurgerMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, 1, 0, "📤 Отправить файл")
+        popup.menu.add(0, 2, 1, "👤 Аккаунты и устройство")
+        popup.menu.add(0, 3, 2, "🔄 Обновить библиотеку")
+        popup.menu.add(0, 4, 3, "🔌 Сменить сервер")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> showSendFileSheet()
+                2 -> openAccountsScreen(fromLibrary = true)
+                3 -> if (baseUrl.isNotEmpty()) {
+                    registerDeviceAndSyncAccounts(baseUrl)
+                    fetchLibrary(baseUrl)
+                }
+                4 -> {
+                    stopMediaAndGame()
+                    updateProfileUi()
+                    showScreen(connectScreen)
+                }
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes <= 0L) return "0 Б"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return String.format(Locale.US, "%.0f КБ", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024.0) return String.format(Locale.US, "%.1f МБ", mb)
+        return String.format(Locale.US, "%.2f ГБ", mb / 1024.0)
+    }
+
+    private fun showSendFileSheet() {
+        val url = baseUrl
+        if (url.isEmpty()) {
+            Toast.makeText(this, "Сначала подключитесь к серверу", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dialog = BottomSheetDialog(this)
+        val sheet = layoutInflater.inflate(R.layout.bottom_sheet_send_file, null)
+        dialog.setContentView(sheet)
+
+        val btnPickFile = sheet.findViewById<TextView>(R.id.btnPickFile)
+        val tvSelectedFileInfo = sheet.findViewById<TextView>(R.id.tvSelectedFileInfo)
+        val rgRecipients = sheet.findViewById<RadioGroup>(R.id.rgTransferRecipients)
+        val cbAddToLibrary = sheet.findViewById<CheckBox>(R.id.cbAddToLibrary)
+        val tvUploadProgress = sheet.findViewById<TextView>(R.id.tvUploadProgress)
+        val btnConfirmSend = sheet.findViewById<TextView>(R.id.btnConfirmSendFile)
+
+        pendingPickedFileUri = null
+        pendingPickedFileName = ""
+        pendingPickedFileSize = -1L
+
+        onFilePickedCallback = { _, name, size ->
+            val sizeText = if (size > 0L) " (${formatBytes(size)})" else ""
+            tvSelectedFileInfo.text = "Выбран: $name$sizeText"
+            tvSelectedFileInfo.setTextColor(getColor(R.color.text))
+        }
+
+        btnPickFile.setOnClickListener {
+            pickFileLauncher.launch(arrayOf("*/*"))
+        }
+
+        fun addRecipientOption(id: String, label: String, checked: Boolean) {
+            val rb = RadioButton(this).apply {
+                text = label
+                tag = id
+                setTextColor(getColor(R.color.text))
+                buttonTintList = ColorStateList.valueOf(getColor(R.color.accent))
+                textSize = 14f
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+            }
+            rgRecipients.addView(rb)
+            if (checked) rb.isChecked = true
+        }
+
+        addRecipientOption("library", "📺 В общую медиатеку (для ТВ и всех)", true)
+
+        thread {
+            val addedIds = HashSet<String>()
+            try {
+                val onlineRaw = httpGet("$url/api/game/presence/accounts?account_id=${Uri.encode(currentAccountId)}")
+                if (!onlineRaw.isNullOrBlank()) {
+                    val arr = JSONObject(onlineRaw).optJSONArray("accounts")
+                    if (arr != null) {
+                        runOnUiThread {
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                val accId = obj.optString("account_id", "")
+                                val name = obj.optString("name", accId)
+                                val avatar = obj.optString("avatar", "👤")
+                                if (accId.isNotBlank() && addedIds.add(accId)) {
+                                    addRecipientOption(accId, "$avatar $name (в сети)", false)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            runOnUiThread {
+                for (acc in knownAccounts) {
+                    if (acc.id != currentAccountId && addedIds.add(acc.id)) {
+                        addRecipientOption(acc.id, "${acc.avatar} ${acc.name}", false)
+                    }
+                }
+            }
+        }
+
+        rgRecipients.setOnCheckedChangeListener { group, checkedId ->
+            val rb = group.findViewById<RadioButton>(checkedId)
+            val targetId = rb?.tag as? String ?: "library"
+            if (targetId == "library") {
+                cbAddToLibrary.isChecked = true
+                cbAddToLibrary.isEnabled = false
+            } else {
+                cbAddToLibrary.isEnabled = true
+            }
+        }
+        cbAddToLibrary.isChecked = true
+        cbAddToLibrary.isEnabled = false
+
+        var uploading = false
+        btnConfirmSend.setOnClickListener {
+            if (uploading) return@setOnClickListener
+            val fileUri = pendingPickedFileUri
+            if (fileUri == null) {
+                Toast.makeText(this, "Сначала выберите файл", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val checkedRb = rgRecipients.findViewById<RadioButton>(rgRecipients.checkedRadioButtonId)
+            val targetId = checkedRb?.tag as? String ?: "library"
+            val addLib = if (targetId == "library" || cbAddToLibrary.isChecked) "1" else "0"
+
+            uploading = true
+            btnConfirmSend.isEnabled = false
+            btnPickFile.isEnabled = false
+            tvUploadProgress.visibility = View.VISIBLE
+            tvUploadProgress.text = "Подготовка к отправке…"
+
+            val fileNameSnapshot = pendingPickedFileName.ifBlank { "file.bin" }
+            val fileSizeSnapshot = pendingPickedFileSize
+            val accIdSnapshot = currentAccountId
+            val accNameSnapshot = currentAccountName
+
+            thread {
+                var ok = false
+                var errMsg = "Ошибка отправки"
+                try {
+                    val endpoint = "$url/api/transfers/upload" +
+                        "?from_account_id=${Uri.encode(accIdSnapshot)}" +
+                        "&from_name=${Uri.encode(accNameSnapshot)}" +
+                        "&to_account_id=${Uri.encode(targetId)}" +
+                        "&filename=${Uri.encode(fileNameSnapshot)}" +
+                        "&add_to_library=$addLib"
+                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 10000
+                        readTimeout = 120000
+                        setRequestProperty("Content-Type", "application/octet-stream")
+                        if (fileSizeSnapshot > 0L) {
+                            setFixedLengthStreamingMode(fileSizeSnapshot)
+                        } else {
+                            setChunkedStreamingMode(65536)
+                        }
+                    }
+
+                    contentResolver.openInputStream(fileUri)?.use { input ->
+                        conn.outputStream.use { output ->
+                            val buf = ByteArray(65536)
+                            var sent = 0L
+                            var lastPct = -1
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                                sent += read
+                                if (fileSizeSnapshot > 0L) {
+                                    val pct = ((sent * 100) / fileSizeSnapshot).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        runOnUiThread {
+                                            tvUploadProgress.text = "Отправка: $pct% (${formatBytes(sent)} / ${formatBytes(fileSizeSnapshot)})"
+                                        }
+                                    }
+                                } else {
+                                    runOnUiThread {
+                                        tvUploadProgress.text = "Отправка: ${formatBytes(sent)}"
+                                    }
+                                }
+                            }
+                            output.flush()
+                        }
+                    } ?: throw IllegalStateException("Не удалось прочитать файл")
+
+                    val code = conn.responseCode
+                    val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader()?.use { it.readText() } ?: ""
+                    conn.disconnect()
+                    if (code in 200..299) {
+                        ok = true
+                    } else {
+                        errMsg = try {
+                            JSONObject(respText).optString("error", "Ошибка сервера ($code)")
+                        } catch (_: Exception) {
+                            "Ошибка сервера ($code)"
+                        }
+                    }
+                } catch (e: Exception) {
+                    errMsg = e.message ?: "Ошибка соединения"
+                }
+
+                runOnUiThread {
+                    uploading = false
+                    btnConfirmSend.isEnabled = true
+                    btnPickFile.isEnabled = true
+                    if (ok) {
+                        Toast.makeText(this, "Файл «$fileNameSnapshot» отправлен!", Toast.LENGTH_SHORT).show()
+                        if (addLib == "1") {
+                            fetchLibrary(url)
+                        }
+                        dialog.dismiss()
+                    } else {
+                        tvUploadProgress.text = errMsg
+                        Toast.makeText(this, errMsg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
+        dialog.setOnDismissListener {
+            onFilePickedCallback = null
+        }
+        dialog.show()
+    }
+
+    private fun respondTransfer(transferId: String, accept: Boolean) {
+        val url = baseUrl
+        if (url.isEmpty()) return
+        val accId = currentAccountId
+        thread {
+            val body = JSONObject().apply {
+                put("account_id", accId)
+                put("transfer_id", transferId)
+                put("accept", accept)
+            }
+            httpPostJsonDetailed("$url/api/transfers/respond", body)
+            runOnUiThread {
+                shownTransferId = null
+                activeTransferDialog = null
+            }
+        }
+    }
+
+    private fun acceptAndDownloadTransfer(transferId: String, relUrl: String, filename: String) {
+        val url = baseUrl
+        if (url.isEmpty() || relUrl.isBlank()) return
+        try {
+            val fullUrl = if (relUrl.startsWith("http")) relUrl else "$url$relUrl"
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val req = DownloadManager.Request(Uri.parse(fullUrl))
+                .setTitle(filename)
+                .setDescription("Gor Media Center")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+            dm.enqueue(req)
+            Toast.makeText(this, "Загрузка «$filename» началась…", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Не удалось скачать: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+        respondTransfer(transferId, true)
+    }
+
     override fun onResume() {
         super.onResume()
-        inForeground = true
-        startInviteWatcher()
+        handler.removeCallbacks(heartbeatTicker)
+        handler.post(heartbeatTicker)
     }
 
     override fun onPause() {
-        inForeground = false
+        handler.removeCallbacks(heartbeatTicker)
         saveProgress()
         super.onPause()
     }
 
     override fun onDestroy() {
-        watcherStarted = false
-        inviteDialog?.dismiss()
+        activeInviteDialog?.dismiss()
+        activeInviteDialog = null
+        activeTransferDialog?.dismiss()
+        activeTransferDialog = null
         handler.removeCallbacksAndMessages(null)
         player?.release()
         player = null
