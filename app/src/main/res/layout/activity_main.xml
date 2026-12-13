@@ -251,6 +251,7 @@
 
         <!-- Верхняя панель -->
         <LinearLayout
+            android:id="@+id/libraryTopBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_topbar"
@@ -379,6 +380,7 @@
                 app:liftOnScroll="false">
 
                 <LinearLayout
+                    android:id="@+id/libraryHeaderContainer"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
@@ -387,6 +389,7 @@
                     app:layout_scrollFlags="scroll|enterAlways">
 
                     <TextView
+                        android:id="@+id/libraryHeaderBrand"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:letterSpacing="0.18"
@@ -621,6 +624,7 @@
                     </LinearLayout>
 
                     <Space
+                        android:id="@+id/libraryHeaderSpacer"
                         android:layout_width="match_parent"
                         android:layout_height="16dp" />
                 </LinearLayout>

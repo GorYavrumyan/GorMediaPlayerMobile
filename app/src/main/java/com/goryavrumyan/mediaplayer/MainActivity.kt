@@ -95,6 +95,10 @@ class MainActivity : AppCompatActivity() {
     // --- библиотека
     private lateinit var accountPill: View
     private lateinit var tvAccountPill: TextView
+    private lateinit var libraryTopBar: View
+    private lateinit var libraryHeaderContainer: View
+    private lateinit var libraryHeaderBrand: View
+    private lateinit var libraryHeaderSpacer: View
     private lateinit var btnBurgerMenu: TextView
     private lateinit var btnRefresh: ImageView
     private lateinit var statusPill: View
@@ -283,6 +287,7 @@ class MainActivity : AppCompatActivity() {
             ?.takeIf { it == KIND_VIDEO || it == KIND_AUDIO || it == KIND_GAME } ?: KIND_VIDEO
 
         updateProfileUi()
+        applyTvCompactLayout()
 
         setupRecycler()
         setupPlayer()
@@ -350,6 +355,10 @@ class MainActivity : AppCompatActivity() {
 
         accountPill = findViewById(R.id.accountPill)
         tvAccountPill = findViewById(R.id.tvAccountPill)
+        libraryTopBar = findViewById(R.id.libraryTopBar)
+        libraryHeaderContainer = findViewById(R.id.libraryHeaderContainer)
+        libraryHeaderBrand = findViewById(R.id.libraryHeaderBrand)
+        libraryHeaderSpacer = findViewById(R.id.libraryHeaderSpacer)
         btnBurgerMenu = findViewById(R.id.btnBurgerMenu)
         btnRefresh = findViewById(R.id.btnRefresh)
         statusPill = findViewById(R.id.statusPill)
@@ -2496,19 +2505,29 @@ class MainActivity : AppCompatActivity() {
         respondTransfer(transferId, true)
     }
 
+    private fun applyTvCompactLayout() {
+        if (!isTvDevice) return
+        libraryHeaderBrand.visibility = View.GONE
+        tvViewTitle.visibility = View.GONE
+        tvViewSub.visibility = View.GONE
+        libraryTopBar.setPadding(dp(14), dp(6), dp(14), dp(6))
+        libraryHeaderContainer.setPadding(dp(14), dp(4), dp(14), 0)
+        etSearch.setPadding(0, dp(8), 0, dp(8))
+        libraryHeaderSpacer.layoutParams = libraryHeaderSpacer.layoutParams.apply {
+            height = dp(6)
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (playerScreen.visibility == View.VISIBLE) {
             val p = player
             if (p != null) {
                 when (keyCode) {
-                    KeyEvent.KEYCODE_DPAD_CENTER,
-                    KeyEvent.KEYCODE_ENTER,
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                         if (p.isPlaying) p.pause() else p.play()
                         playerView.showController()
                         return true
                     }
-                    KeyEvent.KEYCODE_DPAD_RIGHT,
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         val dur = p.duration
                         val target = (p.currentPosition + 10_000L).let {
@@ -2518,7 +2537,6 @@ class MainActivity : AppCompatActivity() {
                         playerView.showController()
                         return true
                     }
-                    KeyEvent.KEYCODE_DPAD_LEFT,
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         p.seekTo((p.currentPosition - 10_000L).coerceAtLeast(0L))
                         playerView.showController()
@@ -2531,6 +2549,14 @@ class MainActivity : AppCompatActivity() {
                     KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
                         playRelative(-1)
                         return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER -> {
+                        if (!playerBar.hasFocus() && !playerView.isControllerFullyVisible) {
+                            if (p.isPlaying) p.pause() else p.play()
+                            playerView.showController()
+                            return true
+                        }
                     }
                 }
             }
