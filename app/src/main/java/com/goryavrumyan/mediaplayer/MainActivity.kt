@@ -146,6 +146,14 @@ class MainActivity : AppCompatActivity() {
     private var isFullscreen = false
     private var currentGameUrl: String? = null
     private var currentGameId: String = ""
+    private var currentGameTitle: String = ""
+
+    // Присутствие и приглашения в игры
+    @Volatile private var inForeground = false
+    @Volatile private var watcherStarted = false
+    private var inviteDialog: AlertDialog? = null
+    private var inviteDialogId: String? = null
+    private val handledInvites = mutableSetOf<String>()
 
     // --- устройство и аккаунты
     private lateinit var deviceId: String
@@ -429,6 +437,7 @@ class MainActivity : AppCompatActivity() {
         put("device_id", deviceId)
         put("device_type", "phone")
         put("nickname", deviceNickname)
+        put("native_invites", true)
     }
 
     private fun injectGameContextJs(view: WebView?) {
@@ -1749,18 +1758,121 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ------------------------------------------------------------ присутствие и приглашения
+
+    /** Раз в 3 с сообщает серверу «я онлайн» и забирает входящие приглашения в игры. */
+    private fun startInviteWatcher() {
+        if (watcherStarted) return
+        watcherStarted = true
+        thread(name = "gor-presence", isDaemon = true) {
+            while (watcherStarted) {
+                val url = baseUrl
+                if (inForeground && url.isNotBlank()) {
+                    try { pollPresence(url) } catch (_: Exception) { }
+                }
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+            }
+        }
+    }
+
+    private fun pollPresence(url: String) {
+        val body = JSONObject().apply {
+            put("account_id", currentAccountId)
+            put("device_id", deviceId)
+            put("nickname", currentAccountName)
+            put("device_type", "phone")
+            put("activity", JSONObject().apply {
+                put("game_id", currentGameId)
+                put("title", currentGameTitle)
+            })
+        }
+        val raw = httpPostJson("$url/api/game/presence/heartbeat", body) ?: return
+        val invites = JSONObject(raw).optJSONArray("invites") ?: return
+        val pending = HashSet<String>()
+        for (i in 0 until invites.length()) pending.add(invites.getJSONObject(i).optString("invite_id"))
+        runOnUiThread {
+            val shownId = inviteDialogId
+            if (shownId != null && shownId !in pending) {
+                inviteDialog?.dismiss()
+                inviteDialog = null
+                inviteDialogId = null
+            }
+            if (inviteDialog == null) {
+                for (i in 0 until invites.length()) {
+                    val inv = invites.getJSONObject(i)
+                    if (inv.optString("invite_id") !in handledInvites) {
+                        showInviteDialog(inv)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showInviteDialog(inv: JSONObject) {
+        if (isFinishing) return
+        val id = inv.optString("invite_id")
+        val fromName = inv.optJSONObject("from")?.optString("name").orEmpty().ifBlank { "Игрок" }
+        val title = inv.optString("title").ifBlank { "игру" }
+        inviteDialogId = id
+        inviteDialog = AlertDialog.Builder(this)
+            .setTitle("Приглашение в игру")
+            .setMessage("$fromName приглашает вас: $title")
+            .setCancelable(false)
+            .setPositiveButton("Принять") { _, _ ->
+                handledInvites.add(id); inviteDialog = null; inviteDialogId = null
+                respondInvite(inv, true)
+            }
+            .setNegativeButton("Отклонить") { _, _ ->
+                handledInvites.add(id); inviteDialog = null; inviteDialogId = null
+                respondInvite(inv, false)
+            }
+            .show()
+    }
+
+    private fun respondInvite(inv: JSONObject, accept: Boolean) {
+        val url = baseUrl
+        thread {
+            val body = JSONObject().apply {
+                put("invite_id", inv.optString("invite_id"))
+                put("account_id", currentAccountId)
+                put("device_id", deviceId)
+                put("accept", accept)
+            }
+            val res = httpPostJsonDetailed("$url/api/game/invites/respond", body)
+            if (!accept) return@thread
+            runOnUiThread {
+                if (res.first !in 200..299) {
+                    Toast.makeText(this, "Приглашение уже недоступно", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val join = try { JSONObject(res.second ?: "{}").optJSONObject("join") } catch (_: Exception) { null }
+                val gameId = join?.optString("game_id").orEmpty()
+                val code = join?.optString("room_code").orEmpty()
+                val item = allItems.firstOrNull { it.id == gameId && it.kind == KIND_GAME }
+                val gameUrl = item?.gameUrl
+                if (item == null || gameUrl.isNullOrBlank() || code.isBlank()) {
+                    Toast.makeText(this, "Эта игра не найдена на устройстве", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                openGame(item, gameUrl, mapOf("join_room" to code, "invite_id" to inv.optString("invite_id")))
+            }
+        }
+    }
+
     // ------------------------------------------------------------ игры
 
-    private fun openGame(item: MediaItem, rawUrl: String) {
+    private fun openGame(item: MediaItem, rawUrl: String, extra: Map<String, String> = emptyMap()) {
         stopPlayer()
         currentGameId = item.id
-        val launchUrl = Uri.parse(rawUrl).buildUpon()
+        currentGameTitle = item.title
+        val builder = Uri.parse(rawUrl).buildUpon()
             .appendQueryParameter("server", baseUrl)
             .appendQueryParameter("account_id", currentAccountId)
             .appendQueryParameter("game_id", item.id)
             .appendQueryParameter("device_id", deviceId)
-            .build()
-            .toString()
+        extra.forEach { (k, v) -> builder.appendQueryParameter(k, v) }
+        val launchUrl = builder.build().toString()
 
         currentGameUrl = launchUrl
         showScreen(gameScreen)
@@ -1779,6 +1891,7 @@ class MainActivity : AppCompatActivity() {
         gameWebView.loadUrl("about:blank")
         currentGameUrl = null
         currentGameId = ""
+        currentGameTitle = ""
         if (!isFullscreen) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -1811,12 +1924,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    override fun onResume() {
+        super.onResume()
+        inForeground = true
+        startInviteWatcher()
+    }
+
     override fun onPause() {
+        inForeground = false
         saveProgress()
         super.onPause()
     }
 
     override fun onDestroy() {
+        watcherStarted = false
+        inviteDialog?.dismiss()
         handler.removeCallbacksAndMessages(null)
         player?.release()
         player = null
