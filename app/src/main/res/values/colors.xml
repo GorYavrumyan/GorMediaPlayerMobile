@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Палитра Gor Media Center (десктоп / веб) -->
+    <color name="bg">#0F1018</color>
+    <color name="bg_soft">#141624</color>
+    <color name="panel">#161827</color>
+    <color name="panel2">#1A1C2C</color>
+    <color name="panel3">#23263D</color>
+    <color name="border">#2A2D47</color>
+    <color name="border_hover">#4A4F80</color>
+    <color name="text">#E8E9F5</color>
+    <color name="muted">#9DA1C4</color>
+    <color name="muted2">#7D81A6</color>
+    <color name="accent">#7C5CFF</color>
+    <color name="accent2">#9D86FF</color>
+    <color name="green">#7BED9F</color>
+    <color name="red">#FF8797</color>
+</resources>

@@ -1,25 +1,21 @@
 package com.goryavrumyan.mediaplayer
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.content.res.ColorStateList
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 
+/** Сетка постеров 2:3 — карточки такие же, как в десктопном и веб-интерфейсе. */
 class MediaAdapter(
     private val onItemClick: (MediaItem) -> Unit
 ) : RecyclerView.Adapter<MediaAdapter.Holder>() {
 
     private var items: List<MediaItem> = emptyList()
-    private val imageCache = ConcurrentHashMap<String, Bitmap>()
-    private val executor = Executors.newFixedThreadPool(4)
 
     fun submitList(newItems: List<MediaItem>) {
         items = newItems
@@ -36,52 +32,33 @@ class MediaAdapter(
         val item = items[position]
         holder.tvTitle.text = item.title
 
-        val badge = when (item.kind) {
-            "audio" -> "АУДИО"
-            "game" -> "ИГРА"
-            else -> "ВИДЕО"
+        holder.tvBadge.text = "${kindIcon(item.kind)} ${kindLabel(item.kind)}"
+
+        val duration = if (item.kind == KIND_GAME) "" else formatDuration(item.durationSec)
+        holder.tvDuration.text = duration
+        holder.tvDuration.visibility = if (duration.isEmpty()) View.GONE else View.VISIBLE
+
+        holder.metaDot.backgroundTintList = ColorStateList.valueOf(item.groupColor)
+        holder.tvMeta.text = when {
+            item.group.isNotBlank() -> item.group
+            item.kind == KIND_GAME -> "HTML5-игра"
+            else -> "Без группы"
         }
-        holder.tvBadge.text = badge
 
-        val metaParts = listOfNotNull(
-            item.group.takeIf { it.isNotBlank() },
-            item.duration.takeIf { it.isNotBlank() }
-        )
-        holder.tvMeta.text = if (metaParts.isNotEmpty()) metaParts.joinToString(" • ") else item.desc
+        holder.poster.alpha = if (item.isAvailable) 1f else 0.55f
 
-        holder.ivThumb.setImageBitmap(null)
-        val thumb = item.thumbUrl
-        if (!thumb.isNullOrBlank()) {
-            val cached = imageCache[thumb]
-            if (cached != null) {
-                holder.ivThumb.setImageBitmap(cached)
-            } else {
-                holder.ivThumb.tag = thumb
-                executor.execute {
-                    try {
-                        val conn = (URL(thumb).openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 3000
-                            readTimeout = 3000
-                        }
-                        conn.inputStream.use { input ->
-                            val bmp = BitmapFactory.decodeStream(input)
-                            if (bmp != null) {
-                                imageCache[thumb] = bmp
-                                holder.ivThumb.post {
-                                    if (holder.ivThumb.tag == thumb) {
-                                        holder.ivThumb.setImageBitmap(bmp)
-                                    }
-                                }
-                            }
-                        }
-                        conn.disconnect()
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-        } else {
+        holder.tvFallbackIcon.text = kindIcon(item.kind)
+        holder.tvFallbackTitle.text = item.title
+
+        if (item.thumbUrl.isNullOrBlank()) {
             holder.ivThumb.tag = null
-            holder.ivThumb.setImageResource(android.R.drawable.ic_media_play)
+            holder.ivThumb.setImageDrawable(null)
+            holder.llFallback.visibility = View.VISIBLE
+        } else {
+            holder.llFallback.visibility = View.GONE
+            ImageLoader.load(item.thumbUrl, holder.ivThumb) { ok ->
+                holder.llFallback.visibility = if (ok) View.GONE else View.VISIBLE
+            }
         }
 
         holder.itemView.setOnClickListener { onItemClick(item) }
@@ -90,9 +67,15 @@ class MediaAdapter(
     override fun getItemCount(): Int = items.size
 
     class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        val poster: FrameLayout = view.findViewById(R.id.poster)
         val ivThumb: ImageView = view.findViewById(R.id.ivThumb)
+        val llFallback: LinearLayout = view.findViewById(R.id.llFallback)
+        val tvFallbackIcon: TextView = view.findViewById(R.id.tvFallbackIcon)
+        val tvFallbackTitle: TextView = view.findViewById(R.id.tvFallbackTitle)
         val tvBadge: TextView = view.findViewById(R.id.tvBadge)
+        val tvDuration: TextView = view.findViewById(R.id.tvDuration)
         val tvTitle: TextView = view.findViewById(R.id.tvTitle)
+        val metaDot: View = view.findViewById(R.id.metaDot)
         val tvMeta: TextView = view.findViewById(R.id.tvMeta)
     }
 }

@@ -1,11 +1,12 @@
 <resources>
-    <style name="Theme.GorMediaPlayerMobile" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">#6C63FF</item>
-        <item name="colorPrimaryVariant">#4F46E5</item>
+    <style name="Theme.GorMediaPlayerMobile" parent="Theme.MaterialComponents.NoActionBar">
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorPrimaryVariant">#6347D8</item>
         <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorSecondary">#10B981</item>
-        <item name="android:statusBarColor">#0D0F15</item>
-        <item name="android:navigationBarColor">#0D0F15</item>
-        <item name="android:windowBackground">#0D0F15</item>
+        <item name="colorSecondary">@color/green</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>
