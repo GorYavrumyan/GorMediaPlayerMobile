@@ -65,8 +65,6 @@ class MainActivity : AppCompatActivity() {
 
     // --- подключение
     private lateinit var etServerUrl: EditText
-    private lateinit var etDeviceNickname: EditText
-    private lateinit var btnSelectAccountConnect: TextView
     private lateinit var tvConnectStatus: TextView
     private lateinit var btnConnect: TextView
     private lateinit var btnScanQr: TextView
@@ -218,7 +216,6 @@ class MainActivity : AppCompatActivity() {
         currentKind = prefs.getString("tab", KIND_VIDEO)
             ?.takeIf { it == KIND_VIDEO || it == KIND_AUDIO || it == KIND_GAME } ?: KIND_VIDEO
 
-        etDeviceNickname.setText(deviceNickname)
         updateProfileUi()
 
         setupRecycler()
@@ -272,8 +269,6 @@ class MainActivity : AppCompatActivity() {
         accountsScreen = findViewById(R.id.accountsScreen)
 
         etServerUrl = findViewById(R.id.etServerUrl)
-        etDeviceNickname = findViewById(R.id.etDeviceNickname)
-        btnSelectAccountConnect = findViewById(R.id.btnSelectAccountConnect)
         tvConnectStatus = findViewById(R.id.tvConnectStatus)
         btnConnect = findViewById(R.id.btnConnect)
         btnScanQr = findViewById(R.id.btnScanQr)
@@ -444,22 +439,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
-        etDeviceNickname.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                val nick = s?.toString()?.trim().orEmpty()
-                if (nick.isNotEmpty()) {
-                    deviceNickname = nick
-                    prefs.edit().putString("device_nickname", nick).apply()
-                }
-            }
-        })
-
-        btnSelectAccountConnect.setOnClickListener {
-            openAccountsScreen(fromLibrary = false)
-        }
-
         accountPill.setOnClickListener {
             openAccountsScreen(fromLibrary = true)
         }
@@ -509,11 +488,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnConnect.setOnClickListener {
-            val nick = etDeviceNickname.text.toString().trim()
-            if (nick.isNotEmpty()) {
-                deviceNickname = nick
-                prefs.edit().putString("device_nickname", nick).apply()
-            }
             val raw = etServerUrl.text.toString().trim()
             if (raw.isEmpty()) {
                 setConnectStatus("Введите адрес сервера, например http://192.168.1.10:8080", R.color.red)
@@ -573,7 +547,6 @@ class MainActivity : AppCompatActivity() {
 
         statusPill.setOnClickListener {
             stopMediaAndGame()
-            etDeviceNickname.setText(deviceNickname)
             updateProfileUi()
             showScreen(connectScreen)
         }
@@ -618,13 +591,8 @@ class MainActivity : AppCompatActivity() {
     private fun updateProfileUi() {
         if (isAccountReady) {
             tvAccountPill.text = "$currentAccountAvatar $currentAccountName"
-            btnSelectAccountConnect.text = "$currentAccountAvatar Профиль: $currentAccountName"
         } else {
             tvAccountPill.text = "👤 Войти"
-            btnSelectAccountConnect.text = "👤 Аккаунт не выбран (создать или войти)"
-        }
-        if (etDeviceNickname.text.toString() != deviceNickname) {
-            etDeviceNickname.setText(deviceNickname)
         }
         if (etAccountsDeviceNickname.text.toString() != deviceNickname) {
             etAccountsDeviceNickname.setText(deviceNickname)
@@ -1147,7 +1115,9 @@ class MainActivity : AppCompatActivity() {
             val ok = pingServer(url)
             if (ok) {
                 fetchAccountsFromServer(url)
-                registerDeviceOnServer(url)
+                if (isAccountReady) {
+                    registerDeviceOnServer(url)
+                }
             }
             runOnUiThread {
                 btnConnect.isEnabled = true
