@@ -82,6 +82,45 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="НИКНЕЙМ УСТРОЙСТВА"
+                    android:textColor="@color/muted2"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/etDeviceNickname"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_connect_input"
+                    android:hint="Gor-Phone"
+                    android:imeOptions="actionDone"
+                    android:inputType="textPersonName"
+                    android:maxLength="40"
+                    android:paddingHorizontal="14dp"
+                    android:singleLine="true"
+                    android:textColor="@color/text"
+                    android:textColorHint="@color/muted2"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/btnSelectAccountConnect"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_button_secondary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical|start"
+                    android:paddingHorizontal="14dp"
+                    android:text="👤 Профиль: Основной профиль"
+                    android:textColor="@color/text"
+                    android:textSize="14sp" />
+
+                <TextView
                     android:id="@+id/tvConnectStatus"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -160,6 +199,32 @@
                 android:textColor="@color/text"
                 android:textSize="13sp"
                 android:textStyle="bold" />
+
+            <LinearLayout
+                android:id="@+id/accountPill"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_status_pill"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="7dp">
+
+                <TextView
+                    android:id="@+id/tvAccountPill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:maxWidth="110dp"
+                    android:text="👤 Профиль"
+                    android:textColor="@color/text"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <ImageView
                 android:id="@+id/btnRefresh"

@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,14 +18,18 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -42,6 +48,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.text.Collator
 import java.util.Locale
+import java.util.UUID
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -54,11 +61,15 @@ class MainActivity : AppCompatActivity() {
 
     // --- подключение
     private lateinit var etServerUrl: EditText
+    private lateinit var etDeviceNickname: EditText
+    private lateinit var btnSelectAccountConnect: TextView
     private lateinit var tvConnectStatus: TextView
     private lateinit var btnConnect: TextView
     private lateinit var btnScanQr: TextView
 
     // --- библиотека
+    private lateinit var accountPill: View
+    private lateinit var tvAccountPill: TextView
     private lateinit var btnRefresh: ImageView
     private lateinit var statusPill: View
     private lateinit var statusDot: View
@@ -121,6 +132,14 @@ class MainActivity : AppCompatActivity() {
     private var pendingRestoreMs: Long = -1L
     private var isFullscreen = false
     private var currentGameUrl: String? = null
+    private var currentGameId: String = ""
+
+    // --- устройство и аккаунты
+    private lateinit var deviceId: String
+    private var deviceNickname: String = "Gor-Phone"
+    private var currentAccountId: String = "default"
+    private var currentAccountName: String = "Основной профиль"
+    private var knownAccounts: List<AccountProfile> = emptyList()
 
     private val prefs by lazy { getSharedPreferences("gor_media_prefs", Context.MODE_PRIVATE) }
 
@@ -150,13 +169,37 @@ class MainActivity : AppCompatActivity() {
 
     private var searchRunnable: Runnable? = null
 
+    inner class GorGameBridge {
+        @JavascriptInterface
+        fun getContextJson(): String = buildGameContextJson().toString()
+
+        @JavascriptInterface
+        fun getServerUrl(): String = baseUrl
+
+        @JavascriptInterface
+        fun getAccountId(): String = currentAccountId
+
+        @JavascriptInterface
+        fun getGameId(): String = currentGameId
+
+        @JavascriptInterface
+        fun getDeviceId(): String = deviceId
+
+        @JavascriptInterface
+        fun getDeviceNickname(): String = deviceNickname
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        initIdentityAndProfile()
         bindViews()
         currentKind = prefs.getString("tab", KIND_VIDEO)
             ?.takeIf { it == KIND_VIDEO || it == KIND_AUDIO || it == KIND_GAME } ?: KIND_VIDEO
+
+        etDeviceNickname.setText(deviceNickname)
+        updateProfileUi()
 
         setupRecycler()
         setupPlayer()
@@ -172,6 +215,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun initIdentityAndProfile() {
+        deviceId = prefs.getString("device_id", null)?.takeIf { it.isNotBlank() }
+            ?: ("phone-" + UUID.randomUUID().toString()).also {
+                prefs.edit().putString("device_id", it).apply()
+            }
+        val defaultNick = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() } ?: "Gor-Phone"
+        deviceNickname = prefs.getString("device_nickname", null)?.takeIf { it.isNotBlank() }
+            ?: defaultNick.also {
+                prefs.edit().putString("device_nickname", it).apply()
+            }
+        currentAccountId = prefs.getString("account_id", null)?.takeIf { it.isNotBlank() } ?: "default"
+        currentAccountName = prefs.getString("account_name", null)?.takeIf { it.isNotBlank() }
+            ?: "Основной профиль"
+        knownAccounts = listOf(AccountProfile(currentAccountId, currentAccountName, ACCENT_COLOR, true))
+    }
+
     private fun bindViews() {
         connectScreen = findViewById(R.id.connectScreen)
         libraryScreen = findViewById(R.id.libraryScreen)
@@ -179,10 +238,14 @@ class MainActivity : AppCompatActivity() {
         gameScreen = findViewById(R.id.gameScreen)
 
         etServerUrl = findViewById(R.id.etServerUrl)
+        etDeviceNickname = findViewById(R.id.etDeviceNickname)
+        btnSelectAccountConnect = findViewById(R.id.btnSelectAccountConnect)
         tvConnectStatus = findViewById(R.id.tvConnectStatus)
         btnConnect = findViewById(R.id.btnConnect)
         btnScanQr = findViewById(R.id.btnScanQr)
 
+        accountPill = findViewById(R.id.accountPill)
+        tvAccountPill = findViewById(R.id.tvAccountPill)
         btnRefresh = findViewById(R.id.btnRefresh)
         statusPill = findViewById(R.id.statusPill)
         statusDot = findViewById(R.id.statusDot)
@@ -269,7 +332,14 @@ class MainActivity : AppCompatActivity() {
                         if (saved > 5000 && dur > 0 && saved < dur - 3000) p.seekTo(saved)
                     }
                     if (state == Player.STATE_ENDED) {
-                        currentItem?.let { prefs.edit().remove("progress.${it.id}").apply() }
+                        val endedItem = currentItem
+                        if (endedItem != null) {
+                            prefs.edit().remove("progress.$currentAccountId.${endedItem.id}").apply()
+                            val dur = p.duration.coerceAtLeast(0L)
+                            if (dur > 0L) {
+                                sendProgressToServer(endedItem, dur, dur)
+                            }
+                        }
                         playRelative(1)
                     }
                 }
@@ -297,10 +367,64 @@ class MainActivity : AppCompatActivity() {
             allowContentAccess = true
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         }
+        gameWebView.addJavascriptInterface(GorGameBridge(), "GorBridge")
+        gameWebView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                injectGameContextJs(view)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                injectGameContextJs(view)
+            }
+        }
+    }
+
+    private fun buildGameContextJson(): JSONObject = JSONObject().apply {
+        put("server", baseUrl)
+        put("account_id", currentAccountId)
+        put("account_name", currentAccountName)
+        put("game_id", currentGameId)
+        put("device_id", deviceId)
+        put("device_type", "phone")
+        put("nickname", deviceNickname)
+    }
+
+    private fun injectGameContextJs(view: WebView?) {
+        if (view == null || currentGameId.isBlank()) return
+        val json = buildGameContextJson().toString()
+        val js = "(function(){var c=$json;window.GOR_CONTEXT=Object.assign(window.GOR_CONTEXT||{},c);})();"
+        view.evaluateJavascript(js, null)
     }
 
     private fun setupListeners() {
+        etDeviceNickname.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val nick = s?.toString()?.trim().orEmpty()
+                if (nick.isNotEmpty()) {
+                    deviceNickname = nick
+                    prefs.edit().putString("device_nickname", nick).apply()
+                }
+            }
+        })
+
+        btnSelectAccountConnect.setOnClickListener {
+            showProfileAndDeviceDialog()
+        }
+
+        accountPill.setOnClickListener {
+            showProfileAndDeviceDialog()
+        }
+
         btnConnect.setOnClickListener {
+            val nick = etDeviceNickname.text.toString().trim()
+            if (nick.isNotEmpty()) {
+                deviceNickname = nick
+                prefs.edit().putString("device_nickname", nick).apply()
+            }
             val raw = etServerUrl.text.toString().trim()
             if (raw.isEmpty()) {
                 setConnectStatus("Введите адрес сервера, например http://192.168.1.10:8080", R.color.red)
@@ -351,11 +475,18 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        btnRefresh.setOnClickListener { if (baseUrl.isNotEmpty()) fetchLibrary(baseUrl) }
+        btnRefresh.setOnClickListener {
+            if (baseUrl.isNotEmpty()) {
+                registerDeviceAndSyncAccounts(baseUrl)
+                fetchLibrary(baseUrl)
+            }
+        }
 
         // Нажатие на индикатор «онлайн/офлайн» открывает настройки сервера
         statusPill.setOnClickListener {
             stopMediaAndGame()
+            etDeviceNickname.setText(deviceNickname)
+            updateProfileUi()
             showScreen(connectScreen)
         }
 
@@ -393,6 +524,250 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    // ------------------------------------------------------------ профили и устройства
+
+    private fun updateProfileUi() {
+        tvAccountPill.text = "👤 $currentAccountName"
+        btnSelectAccountConnect.text = "👤 Профиль: $currentAccountName"
+        if (etDeviceNickname.text.toString() != deviceNickname) {
+            etDeviceNickname.setText(deviceNickname)
+        }
+    }
+
+    private fun setActiveAccount(accountId: String, accountName: String) {
+        currentAccountId = accountId
+        currentAccountName = accountName
+        prefs.edit()
+            .putString("account_id", accountId)
+            .putString("account_name", accountName)
+            .apply()
+        updateProfileUi()
+        if (baseUrl.isNotEmpty()) {
+            thread { registerDeviceOnServer(baseUrl) }
+        }
+    }
+
+    private fun showProfileAndDeviceDialog() {
+        val urlForSync = baseUrl.ifEmpty { normalizeUrl(etServerUrl.text.toString().trim()).takeIf { it.length > 7 } ?: "" }
+        if (urlForSync.isNotEmpty()) {
+            thread {
+                fetchAccountsFromServer(urlForSync)
+                runOnUiThread { buildAndShowProfileDialog(urlForSync) }
+            }
+        } else {
+            buildAndShowProfileDialog("")
+        }
+    }
+
+    private fun buildAndShowProfileDialog(serverUrl: String) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+            setBackgroundColor(getColor(R.color.panel))
+        }
+
+        val lblNick = TextView(this).apply {
+            text = "НИКНЕЙМ УСТРОЙСТВА"
+            setTextColor(getColor(R.color.muted2))
+            textSize = 11f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        }
+        container.addView(lblNick)
+
+        val etNickDialog = EditText(this).apply {
+            setText(deviceNickname)
+            hint = "Gor-Phone"
+            setTextColor(getColor(R.color.text))
+            setHintTextColor(getColor(R.color.muted2))
+            textSize = 15f
+            setSingleLine(true)
+            setBackgroundResource(R.drawable.bg_connect_input)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val nickLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) }
+        container.addView(etNickDialog, nickLp)
+
+        val lblAcc = TextView(this).apply {
+            text = "ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ"
+            setTextColor(getColor(R.color.muted2))
+            textSize = 11f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        }
+        val accLblLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(16) }
+        container.addView(lblAcc, accLblLp)
+
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(this).apply {
+            addView(listContainer)
+        }
+        val scrollLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) }
+        container.addView(scroll, scrollLp)
+
+        var dialogRef: AlertDialog? = null
+
+        val accountsToShow = if (knownAccounts.isNotEmpty()) knownAccounts else listOf(
+            AccountProfile(currentAccountId, currentAccountName, ACCENT_COLOR, true)
+        )
+
+        for (acc in accountsToShow) {
+            val active = acc.accountId == currentAccountId
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(getColor(if (active) R.color.panel3 else R.color.panel2))
+                    setStroke(dp(1), getColor(if (active) R.color.accent else R.color.border))
+                }
+                isClickable = true
+                isFocusable = true
+            }
+            val dot = View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(acc.avatarColor)
+                }
+            }
+            row.addView(dot, LinearLayout.LayoutParams(dp(12), dp(12)))
+
+            val tvName = TextView(this).apply {
+                text = acc.name
+                setTextColor(getColor(R.color.text))
+                textSize = 14f
+                setTypeface(null, if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            }
+            val nameLp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+            }
+            row.addView(tvName, nameLp)
+
+            if (active) {
+                val tvCheck = TextView(this).apply {
+                    text = "✓"
+                    setTextColor(getColor(R.color.green))
+                    textSize = 15f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                }
+                row.addView(tvCheck)
+            }
+
+            row.setOnClickListener {
+                val newNick = etNickDialog.text.toString().trim()
+                if (newNick.isNotEmpty()) {
+                    deviceNickname = newNick
+                    prefs.edit().putString("device_nickname", newNick).apply()
+                }
+                setActiveAccount(acc.accountId, acc.name)
+                Toast.makeText(this, "Активный профиль: ${acc.name}", Toast.LENGTH_SHORT).show()
+                dialogRef?.dismiss()
+            }
+
+            val rowLp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+            listContainer.addView(row, rowLp)
+        }
+
+        val btnCreate = TextView(this).apply {
+            text = "+ Создать новый профиль"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = android.view.Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_button_primary)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isClickable = true
+            isFocusable = true
+        }
+        val createLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(12) }
+        container.addView(btnCreate, createLp)
+
+        btnCreate.setOnClickListener {
+            val newNick = etNickDialog.text.toString().trim()
+            if (newNick.isNotEmpty()) {
+                deviceNickname = newNick
+                prefs.edit().putString("device_nickname", newNick).apply()
+                updateProfileUi()
+            }
+            dialogRef?.dismiss()
+            showCreateAccountDialog(serverUrl)
+        }
+
+        dialogRef = AlertDialog.Builder(this)
+            .setTitle("Устройство и профиль")
+            .setView(container)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val newNick = etNickDialog.text.toString().trim()
+                if (newNick.isNotEmpty()) {
+                    deviceNickname = newNick
+                    prefs.edit().putString("device_nickname", newNick).apply()
+                    updateProfileUi()
+                    if (baseUrl.isNotEmpty()) {
+                        thread { registerDeviceOnServer(baseUrl) }
+                    }
+                }
+            }
+            .setNegativeButton("Закрыть", null)
+            .create()
+        dialogRef.show()
+    }
+
+    private fun showCreateAccountDialog(serverUrl: String) {
+        val input = EditText(this).apply {
+            hint = "Имя профиля (например, Гость)"
+            setSingleLine(true)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Новый профиль")
+            .setView(input)
+            .setPositiveButton("Создать") { _, _ ->
+                val profileName = input.text.toString().trim()
+                if (profileName.isEmpty()) {
+                    Toast.makeText(this, "Введите имя профиля", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val targetUrl = baseUrl.ifEmpty { serverUrl }
+                if (targetUrl.isNotEmpty()) {
+                    thread {
+                        val created = createAccountOnServer(targetUrl, profileName)
+                        runOnUiThread {
+                            if (created != null) {
+                                knownAccounts = knownAccounts + created
+                                setActiveAccount(created.accountId, created.name)
+                                Toast.makeText(this, "Создан профиль «${created.name}»", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(this, "Не удалось создать профиль на сервере", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                } else {
+                    val localId = "acc_" + UUID.randomUUID().toString().take(8)
+                    val localAcc = AccountProfile(localId, profileName, ACCENT_COLOR, false)
+                    knownAccounts = knownAccounts + localAcc
+                    setActiveAccount(localId, profileName)
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
     // ------------------------------------------------------------ сеть
 
     private fun connectAndLoadLibrary(url: String, silent: Boolean = false) {
@@ -403,12 +778,17 @@ class MainActivity : AppCompatActivity() {
 
         thread {
             val ok = pingServer(url)
+            if (ok) {
+                fetchAccountsFromServer(url)
+                registerDeviceOnServer(url)
+            }
             runOnUiThread {
                 btnConnect.isEnabled = true
                 btnScanQr.isEnabled = true
                 if (ok) {
                     baseUrl = url
                     prefs.edit().putString("server_url", url).apply()
+                    updateProfileUi()
                     setConnectStatus("Подключено: $url", R.color.green)
                     showScreen(libraryScreen)
                     fetchLibrary(url)
@@ -439,6 +819,115 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return false
+    }
+
+    private fun registerDeviceAndSyncAccounts(url: String) {
+        thread {
+            fetchAccountsFromServer(url)
+            registerDeviceOnServer(url)
+        }
+    }
+
+    private fun registerDeviceOnServer(url: String) {
+        if (url.isBlank()) return
+        val body = JSONObject().apply {
+            put("device_id", deviceId)
+            put("device_type", "phone")
+            put("nickname", deviceNickname)
+            put("account_id", currentAccountId)
+        }
+        httpPostJson("$url/api/devices/register", body)
+    }
+
+    private fun fetchAccountsFromServer(url: String) {
+        if (url.isBlank()) return
+        val raw = httpGet("$url/api/accounts") ?: return
+        try {
+            val root = JSONObject(raw)
+            val arr = root.optJSONArray("accounts") ?: return
+            val parsed = ArrayList<AccountProfile>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.str("account_id").ifEmpty { continue }
+                val name = obj.str("name").ifEmpty { id }
+                val color = safeColor(obj.str("avatar_color"))
+                val isDef = obj.optBoolean("is_default", false)
+                parsed.add(AccountProfile(id, name, color, isDef))
+            }
+            if (parsed.isNotEmpty()) {
+                val matched = parsed.firstOrNull { it.accountId == currentAccountId }
+                runOnUiThread {
+                    knownAccounts = parsed
+                    if (matched != null && matched.name != currentAccountName) {
+                        currentAccountName = matched.name
+                        prefs.edit().putString("account_name", matched.name).apply()
+                        updateProfileUi()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun createAccountOnServer(url: String, name: String): AccountProfile? {
+        val body = JSONObject().apply {
+            put("name", name)
+        }
+        val raw = httpPostJson("$url/api/accounts", body) ?: return null
+        return try {
+            val root = JSONObject(raw)
+            val acc = root.optJSONObject("account") ?: return null
+            val id = acc.str("account_id").ifEmpty { return null }
+            AccountProfile(
+                accountId = id,
+                name = acc.str("name").ifEmpty { name },
+                avatarColor = safeColor(acc.str("avatar_color")),
+                isDefault = acc.optBoolean("is_default", false)
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun httpGet(endpoint: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3000
+                readTimeout = 4000
+            }
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun httpPostJson(endpoint: String, payload: JSONObject): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val bytes = payload.toString().toByteArray(Charsets.UTF_8)
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 3000
+                readTimeout = 4000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setFixedLengthStreamingMode(bytes.size)
+            }
+            conn.outputStream.use { it.write(bytes) }
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     private fun fetchLibrary(url: String) {
@@ -647,7 +1136,7 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Игра недоступна: файл не найден.", Toast.LENGTH_SHORT).show()
                 return
             }
-            openGame(item.title, url)
+            openGame(item, url)
             return
         }
         if (item.streamUrl.isNullOrBlank()) {
@@ -700,11 +1189,45 @@ class MainActivity : AppCompatActivity() {
         tvUnavailable.visibility = View.GONE
         playerView.visibility = View.VISIBLE
 
-        pendingRestoreMs = prefs.getLong("progress.${item.id}", -1L)
+        pendingRestoreMs = prefs.getLong("progress.$currentAccountId.${item.id}", -1L)
         player?.apply {
             setMediaItem(ExoMediaItem.fromUri(stream))
             prepare()
             playWhenReady = true
+        }
+
+        fetchProgressFromServer(item)
+    }
+
+    private fun fetchProgressFromServer(item: MediaItem) {
+        if (baseUrl.isBlank()) return
+        val accountSnapshot = currentAccountId
+        val endpoint = "$baseUrl/api/progress/${Uri.encode(accountSnapshot)}/${Uri.encode(item.id)}"
+        thread {
+            val raw = httpGet(endpoint) ?: return@thread
+            try {
+                val obj = JSONObject(raw)
+                val finished = obj.optBoolean("finished", false)
+                val posSec = obj.optDouble("position_sec", 0.0)
+                val serverMs = if (!finished && !posSec.isNaN() && posSec > 0.0) {
+                    (posSec * 1000.0).toLong()
+                } else 0L
+
+                runOnUiThread {
+                    if (currentItem?.id != item.id || currentAccountId != accountSnapshot) return@runOnUiThread
+                    val p = player ?: return@runOnUiThread
+                    if (p.playbackState == Player.STATE_READY) {
+                        val dur = p.duration
+                        if (serverMs > 5000L && (dur <= 0L || serverMs < dur - 3000L) && p.currentPosition < 4000L) {
+                            p.seekTo(serverMs)
+                        }
+                        pendingRestoreMs = -1L
+                    } else if (serverMs > 0L) {
+                        pendingRestoreMs = serverMs
+                    }
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -786,21 +1309,46 @@ class MainActivity : AppCompatActivity() {
         val item = currentItem ?: return
         val p = player ?: return
         val pos = p.currentPosition
+        val dur = p.duration.coerceAtLeast(0L)
         if (pos > 0 && pendingRestoreMs < 0) {
-            prefs.edit().putLong("progress.${item.id}", pos).apply()
+            prefs.edit().putLong("progress.$currentAccountId.${item.id}", pos).apply()
+            sendProgressToServer(item, pos, dur)
+        }
+    }
+
+    private fun sendProgressToServer(item: MediaItem, positionMs: Long, durationMs: Long) {
+        if (baseUrl.isBlank()) return
+        val accountSnapshot = currentAccountId
+        val payload = JSONObject().apply {
+            put("account_id", accountSnapshot)
+            put("media_id", item.id)
+            put("position_sec", positionMs / 1000.0)
+            put("duration_sec", durationMs / 1000.0)
+        }
+        thread {
+            httpPostJson("$baseUrl/api/progress", payload)
         }
     }
 
     // ------------------------------------------------------------ игры
 
-    private fun openGame(title: String, url: String) {
+    private fun openGame(item: MediaItem, rawUrl: String) {
         stopPlayer()
-        currentGameUrl = url
+        currentGameId = item.id
+        val launchUrl = Uri.parse(rawUrl).buildUpon()
+            .appendQueryParameter("server", baseUrl)
+            .appendQueryParameter("account_id", currentAccountId)
+            .appendQueryParameter("game_id", item.id)
+            .appendQueryParameter("device_id", deviceId)
+            .build()
+            .toString()
+
+        currentGameUrl = launchUrl
         showScreen(gameScreen)
-        tvGameTitle.text = title
+        tvGameTitle.text = item.title
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        gameWebView.loadUrl(url)
+        gameWebView.loadUrl(launchUrl)
     }
 
     private fun closeGame() {
@@ -811,6 +1359,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopGame() {
         gameWebView.loadUrl("about:blank")
         currentGameUrl = null
+        currentGameId = ""
         if (!isFullscreen) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }

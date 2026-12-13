@@ -19,6 +19,13 @@ data class MediaItem(
         get() = if (kind == KIND_GAME) !gameUrl.isNullOrBlank() else !streamUrl.isNullOrBlank()
 }
 
+data class AccountProfile(
+    val accountId: String,
+    val name: String,
+    val avatarColor: Int,
+    val isDefault: Boolean
+)
+
 const val KIND_VIDEO = "video"
 const val KIND_AUDIO = "audio"
 const val KIND_GAME = "game"
