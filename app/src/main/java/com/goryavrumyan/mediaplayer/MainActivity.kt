@@ -118,6 +118,8 @@ class MainActivity : AppCompatActivity() {
 
     // --- аккаунты и устройство
     private lateinit var btnBackFromAccounts: View
+    private lateinit var tvAccountsAuthBanner: View
+    private lateinit var btnLogoutAccount: View
     private lateinit var etAccountsDeviceNickname: EditText
     private lateinit var btnSaveDeviceNickname: View
     private lateinit var accountsListContainer: LinearLayout
@@ -165,6 +167,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedAvatar: String = AVATAR_OPTIONS.first()
     private var selectedColorHex: String = AVATAR_COLORS.first()
     private var returnFromAccountsToLibrary: Boolean = false
+    private var isAccountReady: Boolean = false
 
     private val prefs by lazy { getSharedPreferences("gor_media_prefs", Context.MODE_PRIVATE) }
 
@@ -250,6 +253,7 @@ class MainActivity : AppCompatActivity() {
             ?: defaultNick.also {
                 prefs.edit().putString("device_nickname", it).apply()
             }
+        isAccountReady = prefs.getBoolean("account_authenticated", false)
         currentAccountId = prefs.getString("account_id", null)?.takeIf { it.isNotBlank() } ?: "default"
         currentAccountName = prefs.getString("account_name", null)?.takeIf { it.isNotBlank() }
             ?: "Основной профиль"
@@ -339,6 +343,8 @@ class MainActivity : AppCompatActivity() {
         btnOpenGame = findViewById(R.id.btnOpenGame)
 
         btnBackFromAccounts = findViewById(R.id.btnBackFromAccounts)
+        tvAccountsAuthBanner = findViewById(R.id.tvAccountsAuthBanner)
+        btnLogoutAccount = findViewById(R.id.btnLogoutAccount)
         etAccountsDeviceNickname = findViewById(R.id.etAccountsDeviceNickname)
         btnSaveDeviceNickname = findViewById(R.id.btnSaveDeviceNickname)
         accountsListContainer = findViewById(R.id.accountsListContainer)
@@ -478,6 +484,19 @@ class MainActivity : AppCompatActivity() {
             closeAccountsScreen()
         }
 
+        btnLogoutAccount.setOnClickListener {
+            isAccountReady = false
+            loaded = false
+            allItems = emptyList()
+            prefs.edit().putBoolean("account_authenticated", false).apply()
+            updateProfileUi()
+            renderLibrary()
+            tvAccountsAuthBanner.visibility = View.VISIBLE
+            btnLogoutAccount.visibility = View.GONE
+            renderAccountsList()
+            Toast.makeText(this, "Вы вышли из аккаунта", Toast.LENGTH_SHORT).show()
+        }
+
         btnSaveDeviceNickname.setOnClickListener {
             val newNick = etAccountsDeviceNickname.text.toString().trim()
             if (newNick.isEmpty()) {
@@ -606,7 +625,7 @@ class MainActivity : AppCompatActivity() {
                     gameScreen.visibility == View.VISIBLE -> closeGame()
                     playerScreen.visibility == View.VISIBLE -> closePlayer()
                     libraryScreen.visibility == View.VISIBLE -> showScreen(connectScreen)
-                    connectScreen.visibility == View.VISIBLE && loaded -> showScreen(libraryScreen)
+                    connectScreen.visibility == View.VISIBLE && loaded && isAccountReady -> showScreen(libraryScreen)
                     else -> {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
@@ -619,8 +638,13 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------ профили и устройства
 
     private fun updateProfileUi() {
-        tvAccountPill.text = "$currentAccountAvatar $currentAccountName"
-        btnSelectAccountConnect.text = "$currentAccountAvatar Профиль: $currentAccountName"
+        if (isAccountReady) {
+            tvAccountPill.text = "$currentAccountAvatar $currentAccountName"
+            btnSelectAccountConnect.text = "$currentAccountAvatar Профиль: $currentAccountName"
+        } else {
+            tvAccountPill.text = "👤 Войти"
+            btnSelectAccountConnect.text = "👤 Аккаунт не выбран (создать или войти)"
+        }
         if (etDeviceNickname.text.toString() != deviceNickname) {
             etDeviceNickname.setText(deviceNickname)
         }
@@ -630,11 +654,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyActiveAccount(profile: AccountProfile) {
+        isAccountReady = true
         currentAccountId = profile.accountId
         currentAccountName = profile.name
         currentAccountAvatar = profile.avatar
         currentAccountColor = profile.avatarColor
         prefs.edit()
+            .putBoolean("account_authenticated", true)
             .putString("account_id", profile.accountId)
             .putString("account_name", profile.name)
             .putString("account_avatar", profile.avatar)
@@ -643,6 +669,9 @@ class MainActivity : AppCompatActivity() {
         updateProfileUi()
         if (baseUrl.isNotEmpty()) {
             thread { registerDeviceOnServer(baseUrl) }
+            if (!loaded) {
+                fetchLibrary(baseUrl)
+            }
         }
     }
 
@@ -656,6 +685,8 @@ class MainActivity : AppCompatActivity() {
         returnFromAccountsToLibrary = fromLibrary
         etAccountsDeviceNickname.setText(deviceNickname)
         tvCreateAccountError.visibility = View.GONE
+        tvAccountsAuthBanner.visibility = if (isAccountReady) View.GONE else View.VISIBLE
+        btnLogoutAccount.visibility = if (isAccountReady) View.VISIBLE else View.GONE
         renderAvatarAndColorPickers()
         updateCreatePreview()
         renderAccountsList()
@@ -675,7 +706,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeAccountsScreen() {
-        if (returnFromAccountsToLibrary && loaded) {
+        if (isAccountReady && baseUrl.isNotEmpty()) {
+            if (!loaded) {
+                fetchLibrary(baseUrl)
+            }
             showScreen(libraryScreen)
         } else {
             showScreen(connectScreen)
@@ -756,7 +790,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         for (acc in list) {
-            val active = acc.accountId == currentAccountId
+            val active = isAccountReady && acc.accountId == currentAccountId
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1019,8 +1053,12 @@ class MainActivity : AppCompatActivity() {
                     prefs.edit().putString("server_url", url).apply()
                     updateProfileUi()
                     setConnectStatus("Подключено: $url", R.color.green)
-                    showScreen(libraryScreen)
-                    fetchLibrary(url)
+                    if (isAccountReady) {
+                        showScreen(libraryScreen)
+                        fetchLibrary(url)
+                    } else {
+                        openAccountsScreen(fromLibrary = false)
+                    }
                 } else {
                     setStatus(false, "офлайн")
                     showScreen(connectScreen)
