@@ -1,1 +1,14 @@
-# GorMediaPlayerMobile
+# Gor Media Player Mobile
+
+Мобильный клиент для **Gor Media Center** (Android / Kotlin + WebView + QR-сканер).
+
+## Возможности
+- Подключение к локальному серверу `Gor Media Center` по Wi-Fi (`http://192.168.x.x:8080`).
+- Встроенный сканер QR-кода для мгновенного подключения без ручного ввода IP.
+- Автосохранение последнего рабочего адреса сервера.
+- Поддержка полноэкранного видео, фонового аудио и локальных игр.
+
+## Сборка APK через GitHub Actions
+1. Загрузи содержимое этой папки в новый репозиторий на GitHub (ветка `main`).
+2. Перейди во вкладку **Actions** -> **Build Android APK**.
+3. После завершения сборки скачай артефакт `GorMediaPlayerMobile-debug` и установи `app-debug.apk` на смартфон (или через `adb install app-debug.apk`).
