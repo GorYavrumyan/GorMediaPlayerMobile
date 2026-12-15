@@ -50,7 +50,11 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -166,9 +170,38 @@ class MainActivity : AppCompatActivity() {
     private var wsPortCached = 8081
     private var remoteWsClient: SimpleWsClient? = null
     private var tvReceiverWs: SimpleWsClient? = null
-    private var tvCursorX = 400f
-    private var tvCursorY = 300f
-    private val tvCursorHideRunnable = Runnable { tvCursorView.visibility = View.GONE }
+    private var tvCursorX = -1f
+    private var tvCursorY = -1f
+    private var tvCursorTargetX = -1f
+    private var tvCursorTargetY = -1f
+    private var tvCursorAnimating = false
+    private val tvCursorHideRunnable = Runnable {
+        tvCursorAnimating = false
+        tvCursorView.visibility = View.GONE
+    }
+    private val tvCursorFrameRunnable = object : Runnable {
+        override fun run() {
+            if (!tvCursorAnimating || tvCursorView.visibility != View.VISIBLE) {
+                tvCursorAnimating = false
+                return
+            }
+            val dx = tvCursorTargetX - tvCursorX
+            val dy = tvCursorTargetY - tvCursorY
+            if (kotlin.math.abs(dx) < 0.5f && kotlin.math.abs(dy) < 0.5f) {
+                tvCursorX = tvCursorTargetX
+                tvCursorY = tvCursorTargetY
+                tvCursorView.x = tvCursorX
+                tvCursorView.y = tvCursorY
+                tvCursorAnimating = false
+                return
+            }
+            tvCursorX += dx * 0.42f
+            tvCursorY += dy * 0.42f
+            tvCursorView.x = tvCursorX
+            tvCursorView.y = tvCursorY
+            tvCursorView.postOnAnimation(this)
+        }
+    }
     private var browserFileCallback: android.webkit.ValueCallback<Array<Uri>>? = null
     private val browserFilePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -505,16 +538,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupPlayer() {
-        player = ExoPlayer.Builder(this).build().also { exo ->
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15000)
+            .setReadTimeoutMs(30000)
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+        player = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build().also { exo ->
             playerView.player = exo
             playerView.useController = true
             playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             exo.addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
                     val isAudio = currentItem?.kind == KIND_AUDIO
+                    val detail = error.errorCodeName
                     showUnavailable(
-                        if (isAudio) "Не удалось воспроизвести этот трек. Попробуйте MP3, OGG или WAV."
-                        else "Не удалось воспроизвести этот файл. Лучше всего подходят MP4 (H.264/AAC) и MP3."
+                        if (isAudio) "Не удалось воспроизвести этот трек ($detail). Попробуйте MP3, OGG или WAV."
+                        else "Не удалось воспроизвести этот файл ($detail). Лучше всего подходят MP4 (H.264/AAC) и MP3."
                     )
                 }
 
@@ -722,15 +765,19 @@ class MainActivity : AppCompatActivity() {
                     true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
-                    val dx = (ev.x - lastX) * 1.45f
-                    val dy = (ev.y - lastY) * 1.45f
+                    val rawDx = ev.x - lastX
+                    val rawDy = ev.y - lastY
+                    val speed = kotlin.math.hypot(rawDx.toDouble(), rawDy.toDouble()).toFloat()
+                    val gain = if (speed > 18f) 1.85f else 1.25f
+                    val dx = rawDx * gain
+                    val dy = rawDy * gain
                     lastX = ev.x
                     lastY = ev.y
                     totalMove += kotlin.math.abs(dx) + kotlin.math.abs(dy)
                     accDx += dx
                     accDy += dy
                     val now = System.currentTimeMillis()
-                    if (now - lastSendMs >= 20 && (kotlin.math.abs(accDx) >= 1f || kotlin.math.abs(accDy) >= 1f)) {
+                    if (now - lastSendMs >= 12 && (kotlin.math.abs(accDx) >= 0.5f || kotlin.math.abs(accDy) >= 0.5f)) {
                         sendRemoteJson(JSONObject().apply {
                             put("type", "remote_pad")
                             put("action", "move")
@@ -982,18 +1029,28 @@ class MainActivity : AppCompatActivity() {
                 val action = msg.optString("action", "move")
                 val w = window.decorView.width.coerceAtLeast(1280).toFloat()
                 val h = window.decorView.height.coerceAtLeast(720).toFloat()
+                if (tvCursorX < 0f || tvCursorY < 0f) {
+                    tvCursorX = w / 2f
+                    tvCursorY = h / 2f
+                    tvCursorTargetX = tvCursorX
+                    tvCursorTargetY = tvCursorY
+                }
                 if (action == "move") {
-                    tvCursorX = (tvCursorX + msg.optDouble("dx", 0.0).toFloat()).coerceIn(0f, w - 18f)
-                    tvCursorY = (tvCursorY + msg.optDouble("dy", 0.0).toFloat()).coerceIn(0f, h - 18f)
-                    tvCursorView.x = tvCursorX
-                    tvCursorView.y = tvCursorY
+                    tvCursorTargetX = (tvCursorTargetX + msg.optDouble("dx", 0.0).toFloat()).coerceIn(0f, w - 18f)
+                    tvCursorTargetY = (tvCursorTargetY + msg.optDouble("dy", 0.0).toFloat()).coerceIn(0f, h - 18f)
                     tvCursorView.visibility = View.VISIBLE
+                    if (!tvCursorAnimating) {
+                        tvCursorAnimating = true
+                        tvCursorView.postOnAnimation(tvCursorFrameRunnable)
+                    }
                     handler.removeCallbacks(tvCursorHideRunnable)
-                    handler.postDelayed(tvCursorHideRunnable, 4000)
+                    handler.postDelayed(tvCursorHideRunnable, 4500)
                 } else if (action == "click") {
+                    val cx = if (tvCursorTargetX >= 0f) tvCursorTargetX else w / 2f
+                    val cy = if (tvCursorTargetY >= 0f) tvCursorTargetY else h / 2f
                     val downTime = android.os.SystemClock.uptimeMillis()
-                    val evDown = android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, tvCursorX, tvCursorY, 0)
-                    val evUp = android.view.MotionEvent.obtain(downTime, downTime + 40, android.view.MotionEvent.ACTION_UP, tvCursorX, tvCursorY, 0)
+                    val evDown = android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, cx, cy, 0)
+                    val evUp = android.view.MotionEvent.obtain(downTime, downTime + 40, android.view.MotionEvent.ACTION_UP, cx, cy, 0)
                     window.decorView.dispatchTouchEvent(evDown)
                     window.decorView.dispatchTouchEvent(evUp)
                     evDown.recycle()
@@ -1077,8 +1134,75 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dispatchTvKey(keyCode: Int) {
-        window.decorView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-        window.decorView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        if (browserScreen.visibility == View.VISIBLE) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> { browserWebView.scrollBy(0, -dp(150)); return }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { browserWebView.scrollBy(0, dp(150)); return }
+                KeyEvent.KEYCODE_DPAD_LEFT -> { browserWebView.scrollBy(-dp(120), 0); return }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { browserWebView.scrollBy(dp(120), 0); return }
+            }
+        }
+        if (playerScreen.visibility == View.VISIBLE) {
+            val p = player
+            if (p != null && !playerBar.hasFocus() && !playerView.isControllerFullyVisible) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        p.seekTo((p.currentPosition - 10_000L).coerceAtLeast(0L))
+                        playerView.showController()
+                        return
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        val dur = p.duration
+                        val target = (p.currentPosition + 10_000L).let { if (dur > 0) it.coerceAtMost(dur) else it }
+                        p.seekTo(target)
+                        playerView.showController()
+                        return
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        playerView.showController()
+                        return
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        if (p.isPlaying) p.pause() else p.play()
+                        playerView.showController()
+                        return
+                    }
+                }
+            }
+        }
+
+        val beforeFocus = currentFocus
+        val now = android.os.SystemClock.uptimeMillis()
+        val evDown = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
+        val evUp = KeyEvent(now, now + 30, KeyEvent.ACTION_UP, keyCode, 0)
+        val handledDown = this.dispatchKeyEvent(evDown)
+        val handledUp = this.dispatchKeyEvent(evUp)
+
+        val dir = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
+            KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
+            KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT -> View.FOCUS_RIGHT
+            else -> 0
+        }
+        if (dir != 0 && currentFocus == beforeFocus) {
+            val root = window.decorView as? android.view.ViewGroup
+            if (root != null) {
+                val finder = android.view.FocusFinder.getInstance()
+                var next = finder.findNextFocus(root, beforeFocus, dir)
+                if (next == null) {
+                    next = finder.findNextFocus(root, null, dir)
+                }
+                if (next != null) {
+                    next.requestFocusFromTouch()
+                    next.requestFocus()
+                }
+            }
+        } else if ((keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) && !handledDown && !handledUp) {
+            beforeFocus?.let {
+                if (it.isClickable) it.performClick()
+            }
+        }
     }
 
     private fun buildGameContextJson(): JSONObject = JSONObject().apply {
@@ -2743,17 +2867,33 @@ class MainActivity : AppCompatActivity() {
                             activeTransferDialog?.dismiss()
                             shownTransferId = trId
                             val sizeLabel = formatBytes(sizeBytes)
-                            activeTransferDialog = AlertDialog.Builder(this)
+                            val lowerName = filename.lowercase(Locale.ROOT)
+                            val isAudioTr = lowerName.endsWith(".mp3") || lowerName.endsWith(".m4a") ||
+                                lowerName.endsWith(".aac") || lowerName.endsWith(".ogg") ||
+                                lowerName.endsWith(".wav") || lowerName.endsWith(".flac")
+                            val isVideoTr = lowerName.endsWith(".mp4") || lowerName.endsWith(".m4v") ||
+                                lowerName.endsWith(".mkv") || lowerName.endsWith(".webm") ||
+                                lowerName.endsWith(".mov") || lowerName.endsWith(".avi")
+                            val builder = AlertDialog.Builder(this)
                                 .setTitle("Входящий файл")
-                                .setMessage("$fromName отправляет вам файл:\n$filename ($sizeLabel)\n\nСохранить на устройство?")
+                                .setMessage("$fromName отправляет вам файл:\n$filename ($sizeLabel)")
                                 .setCancelable(false)
-                                .setPositiveButton("Скачать") { _, _ ->
+                            if (isVideoTr || isAudioTr) {
+                                builder.setPositiveButton(if (isAudioTr) "▶ Слушать" else "▶ Смотреть") { _, _ ->
+                                    playTransferredMedia(trId, relUrl, filename, isAudioTr)
+                                }
+                                builder.setNeutralButton("Скачать") { _, _ ->
                                     acceptAndDownloadTransfer(trId, relUrl, filename)
                                 }
-                                .setNegativeButton("Отклонить") { _, _ ->
-                                    respondTransfer(trId, false)
+                            } else {
+                                builder.setPositiveButton("Скачать") { _, _ ->
+                                    acceptAndDownloadTransfer(trId, relUrl, filename)
                                 }
-                                .show()
+                            }
+                            builder.setNegativeButton("Отклонить") { _, _ ->
+                                respondTransfer(trId, false)
+                            }
+                            activeTransferDialog = builder.show()
                         }
                     }
                 }
@@ -2969,46 +3109,61 @@ class MainActivity : AppCompatActivity() {
                         "&to_account_id=${Uri.encode(targetId)}" +
                         "&filename=${Uri.encode(fileNameSnapshot)}" +
                         "&add_to_library=$addLib"
+                    var exactSize = fileSizeSnapshot
+                    var tempCacheFile: java.io.File? = null
+                    if (exactSize <= 0L) {
+                        try {
+                            contentResolver.openAssetFileDescriptor(fileUri, "r")?.use { afd ->
+                                if (afd.length > 0L) exactSize = afd.length
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    if (exactSize <= 0L) {
+                        val tmp = java.io.File(cacheDir, "upload_tmp_${System.currentTimeMillis()}.bin")
+                        contentResolver.openInputStream(fileUri)?.use { inp ->
+                            tmp.outputStream().use { out -> inp.copyTo(out, 65536) }
+                        } ?: throw IllegalStateException("Не удалось прочитать файл")
+                        exactSize = tmp.length()
+                        tempCacheFile = tmp
+                    }
+
                     val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
                         doOutput = true
                         connectTimeout = 10000
                         readTimeout = 120000
                         setRequestProperty("Content-Type", "application/octet-stream")
-                        if (fileSizeSnapshot > 0L) {
-                            setFixedLengthStreamingMode(fileSizeSnapshot)
-                        } else {
-                            setChunkedStreamingMode(65536)
-                        }
+                        setFixedLengthStreamingMode(exactSize)
                     }
 
-                    contentResolver.openInputStream(fileUri)?.use { input ->
-                        conn.outputStream.use { output ->
-                            val buf = ByteArray(65536)
-                            var sent = 0L
-                            var lastPct = -1
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                output.write(buf, 0, read)
-                                sent += read
-                                if (fileSizeSnapshot > 0L) {
-                                    val pct = ((sent * 100) / fileSizeSnapshot).toInt().coerceIn(0, 100)
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        runOnUiThread {
-                                            tvUploadProgress.text = "Отправка: $pct% (${formatBytes(sent)} / ${formatBytes(fileSizeSnapshot)})"
+                    try {
+                        val openStream = tempCacheFile?.inputStream() ?: contentResolver.openInputStream(fileUri)
+                        openStream?.use { input ->
+                            conn.outputStream.use { output ->
+                                val buf = ByteArray(65536)
+                                var sent = 0L
+                                var lastPct = -1
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    output.write(buf, 0, read)
+                                    sent += read
+                                    if (exactSize > 0L) {
+                                        val pct = ((sent * 100) / exactSize).toInt().coerceIn(0, 100)
+                                        if (pct != lastPct) {
+                                            lastPct = pct
+                                            runOnUiThread {
+                                                tvUploadProgress.text = "Отправка: $pct% (${formatBytes(sent)} / ${formatBytes(exactSize)})"
+                                            }
                                         }
                                     }
-                                } else {
-                                    runOnUiThread {
-                                        tvUploadProgress.text = "Отправка: ${formatBytes(sent)}"
-                                    }
                                 }
+                                output.flush()
                             }
-                            output.flush()
-                        }
-                    } ?: throw IllegalStateException("Не удалось прочитать файл")
+                        } ?: throw IllegalStateException("Не удалось прочитать файл")
+                    } finally {
+                        tempCacheFile?.delete()
+                    }
 
                     val code = conn.responseCode
                     val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)
@@ -3069,6 +3224,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun playTransferredMedia(transferId: String, relUrl: String, filename: String, isAudio: Boolean) {
+        val url = baseUrl
+        if (url.isEmpty() || relUrl.isBlank()) return
+        val fullUrl = if (relUrl.startsWith("http")) relUrl else "$url$relUrl"
+        respondTransfer(transferId, true)
+        val title = filename.substringBeforeLast('.').ifBlank { filename }
+        val item = MediaItem(
+            id = "tr_$transferId",
+            kind = if (isAudio) KIND_AUDIO else KIND_VIDEO,
+            title = title,
+            desc = "Передано с устройства",
+            group = "Загрузки",
+            groupColor = null,
+            durationSec = 0L,
+            thumbUrl = null,
+            streamUrl = fullUrl,
+            gameUrl = null
+        )
+        playItem(item, listOf(item))
+    }
+
     private fun acceptAndDownloadTransfer(transferId: String, relUrl: String, filename: String) {
         val url = baseUrl
         if (url.isEmpty() || relUrl.isBlank()) return
@@ -3079,7 +3255,11 @@ class MainActivity : AppCompatActivity() {
                 .setTitle(filename)
                 .setDescription("Gor Media Center")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+            try {
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+            } catch (_: Exception) {
+                req.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, filename)
+            }
             dm.enqueue(req)
             Toast.makeText(this, "Загрузка «$filename» началась…", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
