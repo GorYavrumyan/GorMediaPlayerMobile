@@ -195,8 +195,8 @@ class MainActivity : AppCompatActivity() {
                 tvCursorAnimating = false
                 return
             }
-            tvCursorX += dx * 0.42f
-            tvCursorY += dy * 0.42f
+            tvCursorX += dx * 0.78f
+            tvCursorY += dy * 0.78f
             tvCursorView.x = tvCursorX
             tvCursorView.y = tvCursorY
             tvCursorView.postOnAnimation(this)
@@ -746,38 +746,48 @@ class MainActivity : AppCompatActivity() {
 
         // Touchpad
         val pad = findViewById<View>(R.id.remoteTouchPad)
+        val touchSlopPx = dp(8).toFloat()
+        var downX = 0f
+        var downY = 0f
         var lastX = 0f
         var lastY = 0f
         var downTime = 0L
-        var totalMove = 0f
+        var isDragging = false
         var lastSendMs = 0L
         var accDx = 0f
         var accDy = 0f
         pad.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = ev.x
+                    downY = ev.y
                     lastX = ev.x
                     lastY = ev.y
                     downTime = System.currentTimeMillis()
-                    totalMove = 0f
+                    isDragging = false
                     accDx = 0f
                     accDy = 0f
                     true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
-                    val rawDx = ev.x - lastX
-                    val rawDy = ev.y - lastY
-                    val speed = kotlin.math.hypot(rawDx.toDouble(), rawDy.toDouble()).toFloat()
-                    val gain = if (speed > 18f) 1.85f else 1.25f
-                    val dx = rawDx * gain
-                    val dy = rawDy * gain
+                    if (!isDragging) {
+                        val dist = kotlin.math.hypot((ev.x - downX).toDouble(), (ev.y - downY).toDouble()).toFloat()
+                        if (dist < touchSlopPx) {
+                            return@setOnTouchListener true
+                        }
+                        isDragging = true
+                        lastX = ev.x
+                        lastY = ev.y
+                        return@setOnTouchListener true
+                    }
+                    val dx = (ev.x - lastX) * 1.35f
+                    val dy = (ev.y - lastY) * 1.35f
                     lastX = ev.x
                     lastY = ev.y
-                    totalMove += kotlin.math.abs(dx) + kotlin.math.abs(dy)
                     accDx += dx
                     accDy += dy
                     val now = System.currentTimeMillis()
-                    if (now - lastSendMs >= 12 && (kotlin.math.abs(accDx) >= 0.5f || kotlin.math.abs(accDy) >= 0.5f)) {
+                    if (now - lastSendMs >= 14 && (kotlin.math.abs(accDx) >= 0.35f || kotlin.math.abs(accDy) >= 0.35f)) {
                         sendRemoteJson(JSONObject().apply {
                             put("type", "remote_pad")
                             put("action", "move")
@@ -791,7 +801,13 @@ class MainActivity : AppCompatActivity() {
                     true
                 }
                 android.view.MotionEvent.ACTION_UP -> {
-                    if (kotlin.math.abs(accDx) >= 1f || kotlin.math.abs(accDy) >= 1f) {
+                    if (!isDragging && System.currentTimeMillis() - downTime < 300) {
+                        sendRemoteJson(JSONObject().apply {
+                            put("type", "remote_pad")
+                            put("action", "click")
+                            put("button", "left")
+                        })
+                    } else if (isDragging && (kotlin.math.abs(accDx) >= 0.35f || kotlin.math.abs(accDy) >= 0.35f)) {
                         sendRemoteJson(JSONObject().apply {
                             put("type", "remote_pad")
                             put("action", "move")
@@ -799,13 +815,15 @@ class MainActivity : AppCompatActivity() {
                             put("dy", accDy.toDouble())
                         })
                     }
-                    if (System.currentTimeMillis() - downTime < 220 && totalMove < 14f) {
-                        sendRemoteJson(JSONObject().apply {
-                            put("type", "remote_pad")
-                            put("action", "click")
-                            put("button", "left")
-                        })
-                    }
+                    isDragging = false
+                    accDx = 0f
+                    accDy = 0f
+                    true
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                    accDx = 0f
+                    accDy = 0f
                     true
                 }
                 else -> false
