@@ -76,6 +76,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var libraryScreen: View
     private lateinit var playerScreen: View
     private lateinit var gameScreen: View
+    private lateinit var browserScreen: View
     private lateinit var accountsScreen: View
 
     // --- подключение
@@ -140,6 +141,33 @@ class MainActivity : AppCompatActivity() {
 
     // --- игра
     private lateinit var gameWebView: WebView
+    private lateinit var tabBrowser: View
+    private lateinit var browserWebView: WebView
+    private lateinit var btnBrowserClose: View
+    private lateinit var btnBrowserBack: View
+    private lateinit var btnBrowserForward: View
+    private lateinit var btnBrowserReload: View
+    private lateinit var btnBrowserHome: View
+    private lateinit var etBrowserUrl: EditText
+    private lateinit var btnBrowserGo: View
+    private var browserFileCallback: android.webkit.ValueCallback<Array<Uri>>? = null
+    private val browserFilePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = browserFileCallback
+        browserFileCallback = null
+        if (cb == null) return@registerForActivityResult
+        val data = result.data
+        val uris = if (result.resultCode == RESULT_OK && data != null) {
+            val clip = data.clipData
+            if (clip != null && clip.itemCount > 0) {
+                Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+            } else {
+                data.data?.let { arrayOf(it) }
+            }
+        } else null
+        cb.onReceiveValue(uris)
+    }
     private lateinit var tvGameTitle: TextView
     private lateinit var btnBackFromGame: View
     private lateinit var btnOpenGame: View
@@ -292,6 +320,7 @@ class MainActivity : AppCompatActivity() {
         setupRecycler()
         setupPlayer()
         setupGameWebView()
+        setupBrowserWebView()
         setupListeners()
         setupBackHandler()
         renderLibrary()
@@ -338,6 +367,7 @@ class MainActivity : AppCompatActivity() {
         libraryScreen = findViewById(R.id.libraryScreen)
         playerScreen = findViewById(R.id.playerScreen)
         gameScreen = findViewById(R.id.gameScreen)
+        browserScreen = findViewById(R.id.browserScreen)
         accountsScreen = findViewById(R.id.accountsScreen)
 
         serversListContainer = findViewById(R.id.serversListContainer)
@@ -410,6 +440,15 @@ class MainActivity : AppCompatActivity() {
         btnNextTrack = findViewById(R.id.btnNextTrack)
 
         gameWebView = findViewById(R.id.gameWebView)
+        tabBrowser = findViewById(R.id.tabBrowser)
+        browserWebView = findViewById(R.id.browserWebView)
+        btnBrowserClose = findViewById(R.id.btnBrowserClose)
+        btnBrowserBack = findViewById(R.id.btnBrowserBack)
+        btnBrowserForward = findViewById(R.id.btnBrowserForward)
+        btnBrowserReload = findViewById(R.id.btnBrowserReload)
+        btnBrowserHome = findViewById(R.id.btnBrowserHome)
+        etBrowserUrl = findViewById(R.id.etBrowserUrl)
+        btnBrowserGo = findViewById(R.id.btnBrowserGo)
         tvGameTitle = findViewById(R.id.tvGameTitle)
         btnBackFromGame = findViewById(R.id.btnBackFromGame)
         btnOpenGame = findViewById(R.id.btnOpenGame)
@@ -503,6 +542,118 @@ class MainActivity : AppCompatActivity() {
                 injectGameContextJs(view)
             }
         }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupBrowserWebView() {
+        browserWebView.setBackgroundColor(Color.parseColor("#0F1018"))
+        browserWebView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = true
+            allowContentAccess = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        }
+        browserWebView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (!url.isNullOrBlank() && url != "about:blank") {
+                    etBrowserUrl.setText(url)
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (!url.isNullOrBlank() && url != "about:blank") {
+                    etBrowserUrl.setText(url)
+                }
+            }
+        }
+        browserWebView.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: android.webkit.ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                browserFileCallback?.onReceiveValue(null)
+                browserFileCallback = filePathCallback
+                return try {
+                    val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                    browserFilePickerLauncher.launch(intent)
+                    true
+                } catch (_: Exception) {
+                    browserFileCallback = null
+                    false
+                }
+            }
+        }
+
+        tabBrowser.setOnClickListener { openLocalBrowser() }
+        btnBrowserClose.setOnClickListener { closeBrowser() }
+        btnBrowserBack.setOnClickListener {
+            if (browserWebView.canGoBack()) browserWebView.goBack() else closeBrowser()
+        }
+        btnBrowserForward.setOnClickListener {
+            if (browserWebView.canGoForward()) browserWebView.goForward()
+        }
+        btnBrowserReload.setOnClickListener { browserWebView.reload() }
+        btnBrowserHome.setOnClickListener {
+            if (baseUrl.isNotBlank()) browserWebView.loadUrl("$baseUrl/net/?embed=1")
+        }
+        btnBrowserGo.setOnClickListener { navigateBrowser() }
+        etBrowserUrl.setOnEditorActionListener { _, actionId, event ->
+            val isEnter = actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_SEARCH ||
+                actionId == EditorInfo.IME_ACTION_DONE ||
+                (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+            if (isEnter) {
+                navigateBrowser()
+                true
+            } else false
+        }
+    }
+
+    private fun openLocalBrowser(initialQuery: String = "") {
+        if (baseUrl.isBlank()) {
+            toast("Сначала подключитесь к серверу Gor Media Center")
+            return
+        }
+        stopMediaAndGame()
+        val url = if (initialQuery.isBlank()) {
+            "$baseUrl/net/?embed=1"
+        } else {
+            "$baseUrl/net/?embed=1&q=${Uri.encode(initialQuery)}"
+        }
+        showScreen(browserScreen)
+        browserWebView.loadUrl(url)
+        browserWebView.requestFocus()
+    }
+
+    private fun closeBrowser() {
+        browserWebView.loadUrl("about:blank")
+        showScreen(libraryScreen)
+    }
+
+    private fun navigateBrowser() {
+        if (baseUrl.isBlank()) return
+        val raw = etBrowserUrl.text.toString().trim()
+        val target = when {
+            raw.isEmpty() -> "$baseUrl/net/?embed=1"
+            raw.startsWith("http://") || raw.startsWith("https://") -> raw
+            raw.startsWith("/") -> "$baseUrl$raw"
+            raw.contains(".") && !raw.contains(" ") -> "$baseUrl/sites/${raw.trimStart('/')}"
+            else -> "$baseUrl/net/?embed=1&q=${Uri.encode(raw)}"
+        }
+        browserWebView.loadUrl(target)
+        browserWebView.requestFocus()
     }
 
     private fun buildGameContextJson(): JSONObject = JSONObject().apply {
@@ -684,6 +835,9 @@ class MainActivity : AppCompatActivity() {
                 when {
                     isFullscreen -> setFullscreen(false)
                     accountsScreen.visibility == View.VISIBLE -> closeAccountsScreen()
+                    browserScreen.visibility == View.VISIBLE -> {
+                        if (browserWebView.canGoBack()) browserWebView.goBack() else closeBrowser()
+                    }
                     gameScreen.visibility == View.VISIBLE -> closeGame()
                     playerScreen.visibility == View.VISIBLE -> closePlayer()
                     libraryScreen.visibility == View.VISIBLE -> showScreen(connectScreen)
@@ -2063,6 +2217,7 @@ class MainActivity : AppCompatActivity() {
         libraryScreen.visibility = if (target === libraryScreen) View.VISIBLE else View.GONE
         playerScreen.visibility = if (target === playerScreen) View.VISIBLE else View.GONE
         gameScreen.visibility = if (target === gameScreen) View.VISIBLE else View.GONE
+        browserScreen.visibility = if (target === browserScreen) View.VISIBLE else View.GONE
         accountsScreen.visibility = if (target === accountsScreen) View.VISIBLE else View.GONE
     }
 
@@ -2585,6 +2740,7 @@ class MainActivity : AppCompatActivity() {
         player?.release()
         player = null
         gameWebView.destroy()
+        browserWebView.destroy()
         super.onDestroy()
     }
 }
