@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var playerScreen: View
     private lateinit var gameScreen: View
     private lateinit var browserScreen: View
+    private lateinit var remoteScreen: View
     private lateinit var accountsScreen: View
 
     // --- подключение
@@ -150,6 +151,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnBrowserHome: View
     private lateinit var etBrowserUrl: EditText
     private lateinit var btnBrowserGo: View
+    private lateinit var btnRemote: View
+    private lateinit var tvCursorView: View
+    private lateinit var tvRemoteStatus: TextView
+    private lateinit var btnTargetTv: TextView
+    private lateinit var btnTargetPc: TextView
+    private lateinit var btnModePad: TextView
+    private lateinit var btnModeDpad: TextView
+    private lateinit var btnModeJoy: TextView
+    private lateinit var remotePadPanel: View
+    private lateinit var remoteDpadPanel: View
+    private lateinit var remoteJoyPanel: View
+    private var remoteTargetRoom = "gor_remote_tv"
+    private var wsPortCached = 8081
+    private var remoteWsClient: SimpleWsClient? = null
+    private var tvReceiverWs: SimpleWsClient? = null
+    private var tvCursorX = 400f
+    private var tvCursorY = 300f
+    private val tvCursorHideRunnable = Runnable { tvCursorView.visibility = View.GONE }
     private var browserFileCallback: android.webkit.ValueCallback<Array<Uri>>? = null
     private val browserFilePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -321,6 +340,7 @@ class MainActivity : AppCompatActivity() {
         setupPlayer()
         setupGameWebView()
         setupBrowserWebView()
+        setupRemoteControls()
         setupListeners()
         setupBackHandler()
         renderLibrary()
@@ -368,6 +388,8 @@ class MainActivity : AppCompatActivity() {
         playerScreen = findViewById(R.id.playerScreen)
         gameScreen = findViewById(R.id.gameScreen)
         browserScreen = findViewById(R.id.browserScreen)
+        remoteScreen = findViewById(R.id.remoteScreen)
+        tvCursorView = findViewById(R.id.tvCursorView)
         accountsScreen = findViewById(R.id.accountsScreen)
 
         serversListContainer = findViewById(R.id.serversListContainer)
@@ -449,6 +471,16 @@ class MainActivity : AppCompatActivity() {
         btnBrowserHome = findViewById(R.id.btnBrowserHome)
         etBrowserUrl = findViewById(R.id.etBrowserUrl)
         btnBrowserGo = findViewById(R.id.btnBrowserGo)
+        btnRemote = findViewById(R.id.btnRemote)
+        tvRemoteStatus = findViewById(R.id.tvRemoteStatus)
+        btnTargetTv = findViewById(R.id.btnTargetTv)
+        btnTargetPc = findViewById(R.id.btnTargetPc)
+        btnModePad = findViewById(R.id.btnModePad)
+        btnModeDpad = findViewById(R.id.btnModeDpad)
+        btnModeJoy = findViewById(R.id.btnModeJoy)
+        remotePadPanel = findViewById(R.id.remotePadPanel)
+        remoteDpadPanel = findViewById(R.id.remoteDpadPanel)
+        remoteJoyPanel = findViewById(R.id.remoteJoyPanel)
         tvGameTitle = findViewById(R.id.tvGameTitle)
         btnBackFromGame = findViewById(R.id.btnBackFromGame)
         btnOpenGame = findViewById(R.id.btnOpenGame)
@@ -656,6 +688,399 @@ class MainActivity : AppCompatActivity() {
         browserWebView.requestFocus()
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupRemoteControls() {
+        btnRemote.visibility = if (isTvDevice) View.GONE else View.VISIBLE
+        btnRemote.setOnClickListener { openRemoteScreen() }
+        findViewById<View>(R.id.btnRemoteClose).setOnClickListener { closeRemoteScreen() }
+
+        btnTargetTv.setOnClickListener { switchRemoteTarget("gor_remote_tv") }
+        btnTargetPc.setOnClickListener { switchRemoteTarget("gor_remote_pc") }
+
+        btnModePad.setOnClickListener { switchRemoteMode(0) }
+        btnModeDpad.setOnClickListener { switchRemoteMode(1) }
+        btnModeJoy.setOnClickListener { switchRemoteMode(2) }
+
+        // Touchpad
+        val pad = findViewById<View>(R.id.remoteTouchPad)
+        var lastX = 0f
+        var lastY = 0f
+        var downTime = 0L
+        var totalMove = 0f
+        var lastSendMs = 0L
+        var accDx = 0f
+        var accDy = 0f
+        pad.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    lastX = ev.x
+                    lastY = ev.y
+                    downTime = System.currentTimeMillis()
+                    totalMove = 0f
+                    accDx = 0f
+                    accDy = 0f
+                    true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = (ev.x - lastX) * 1.45f
+                    val dy = (ev.y - lastY) * 1.45f
+                    lastX = ev.x
+                    lastY = ev.y
+                    totalMove += kotlin.math.abs(dx) + kotlin.math.abs(dy)
+                    accDx += dx
+                    accDy += dy
+                    val now = System.currentTimeMillis()
+                    if (now - lastSendMs >= 20 && (kotlin.math.abs(accDx) >= 1f || kotlin.math.abs(accDy) >= 1f)) {
+                        sendRemoteJson(JSONObject().apply {
+                            put("type", "remote_pad")
+                            put("action", "move")
+                            put("dx", accDx.toDouble())
+                            put("dy", accDy.toDouble())
+                        })
+                        accDx = 0f
+                        accDy = 0f
+                        lastSendMs = now
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    if (kotlin.math.abs(accDx) >= 1f || kotlin.math.abs(accDy) >= 1f) {
+                        sendRemoteJson(JSONObject().apply {
+                            put("type", "remote_pad")
+                            put("action", "move")
+                            put("dx", accDx.toDouble())
+                            put("dy", accDy.toDouble())
+                        })
+                    }
+                    if (System.currentTimeMillis() - downTime < 220 && totalMove < 14f) {
+                        sendRemoteJson(JSONObject().apply {
+                            put("type", "remote_pad")
+                            put("action", "click")
+                            put("button", "left")
+                        })
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        findViewById<View>(R.id.btnPadLeft).setOnClickListener {
+            sendRemoteJson(JSONObject().apply { put("type", "remote_pad"); put("action", "click"); put("button", "left") })
+        }
+        findViewById<View>(R.id.btnPadRight).setOnClickListener {
+            sendRemoteJson(JSONObject().apply { put("type", "remote_pad"); put("action", "click"); put("button", "right") })
+        }
+        findViewById<View>(R.id.btnPadScrollUp).setOnClickListener {
+            sendRemoteJson(JSONObject().apply { put("type", "remote_pad"); put("action", "scroll"); put("dy", 2) })
+        }
+        findViewById<View>(R.id.btnPadScrollDown).setOnClickListener {
+            sendRemoteJson(JSONObject().apply { put("type", "remote_pad"); put("action", "scroll"); put("dy", -2) })
+        }
+
+        // Keyboard
+        val etRemoteText = findViewById<EditText>(R.id.etRemoteText)
+        val sendTypedText = {
+            val txt = etRemoteText.text.toString()
+            if (txt.isNotEmpty()) {
+                sendRemoteJson(JSONObject().apply { put("type", "remote_text"); put("text", txt) })
+                etRemoteText.setText("")
+            }
+        }
+        findViewById<View>(R.id.btnRemoteSendText).setOnClickListener { sendTypedText() }
+        etRemoteText.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+                sendTypedText()
+                true
+            } else false
+        }
+        findViewById<View>(R.id.btnRemoteBackspace).setOnClickListener { sendRemoteKey("BACKSPACE") }
+        findViewById<View>(R.id.btnRemoteEnter).setOnClickListener { sendRemoteKey("ENTER") }
+        findViewById<View>(R.id.btnRemoteEsc).setOnClickListener { sendRemoteKey("ESC") }
+
+        // TV Remote D-Pad
+        val dpadMap = mapOf(
+            R.id.btnRUp to "UP",
+            R.id.btnRDown to "DOWN",
+            R.id.btnRLeft to "LEFT",
+            R.id.btnRRight to "RIGHT",
+            R.id.btnROk to "OK",
+            R.id.btnRBack to "BACK",
+            R.id.btnRPlay to "PLAY_PAUSE",
+            R.id.btnRHome to "HOME",
+            R.id.btnRVolDown to "VOL_DOWN",
+            R.id.btnRMute to "MUTE",
+            R.id.btnRVolUp to "VOL_UP",
+            R.id.btnRFull to "FULLSCREEN"
+        )
+        for ((id, k) in dpadMap) {
+            findViewById<View>(id).setOnClickListener { sendRemoteKey(k) }
+        }
+
+        // Gamepad / Joystick
+        val joyMap = mapOf(
+            R.id.btnJoyUp to "UP",
+            R.id.btnJoyDown to "DOWN",
+            R.id.btnJoyLeft to "LEFT",
+            R.id.btnJoyRight to "RIGHT",
+            R.id.btnJoyA to "A",
+            R.id.btnJoyB to "B",
+            R.id.btnJoyX to "X",
+            R.id.btnJoyY to "Y",
+            R.id.btnJoyStart to "START",
+            R.id.btnJoySelect to "SELECT"
+        )
+        for ((id, k) in joyMap) {
+            findViewById<View>(id).setOnTouchListener { v, ev ->
+                when (ev.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        v.alpha = 0.7f
+                        sendRemoteJson(JSONObject().apply { put("type", "remote_joy"); put("key", k); put("down", true) })
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        v.alpha = 1.0f
+                        sendRemoteJson(JSONObject().apply { put("type", "remote_joy"); put("key", k); put("down", false) })
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+    }
+
+    private fun switchRemoteTarget(room: String) {
+        remoteTargetRoom = room
+        val isTv = room == "gor_remote_tv"
+        btnTargetTv.setBackgroundResource(if (isTv) R.drawable.bg_tab_active else R.drawable.bg_tab_idle)
+        btnTargetTv.setTextColor(getColor(if (isTv) R.color.text else R.color.muted))
+        btnTargetPc.setBackgroundResource(if (!isTv) R.drawable.bg_tab_active else R.drawable.bg_tab_idle)
+        btnTargetPc.setTextColor(getColor(if (!isTv) R.color.text else R.color.muted))
+        connectRemoteWs()
+    }
+
+    private fun switchRemoteMode(mode: Int) {
+        remotePadPanel.visibility = if (mode == 0) View.VISIBLE else View.GONE
+        remoteDpadPanel.visibility = if (mode == 1) View.VISIBLE else View.GONE
+        remoteJoyPanel.visibility = if (mode == 2) View.VISIBLE else View.GONE
+        val tabs = listOf(btnModePad, btnModeDpad, btnModeJoy)
+        tabs.forEachIndexed { idx, tv ->
+            val active = idx == mode
+            tv.setBackgroundResource(if (active) R.drawable.bg_tab_active else R.drawable.bg_tab_idle)
+            tv.setTextColor(getColor(if (active) R.color.text else R.color.muted))
+        }
+    }
+
+    private fun openRemoteScreen() {
+        if (baseUrl.isBlank()) {
+            Toast.makeText(this, "Сначала подключитесь к серверу", Toast.LENGTH_SHORT).show()
+            return
+        }
+        showScreen(remoteScreen)
+        connectRemoteWs()
+    }
+
+    private fun closeRemoteScreen() {
+        remoteWsClient?.close()
+        remoteWsClient = null
+        showScreen(libraryScreen)
+    }
+
+    private fun fetchWsPortThen(onReady: (String, Int) -> Unit) {
+        if (baseUrl.isBlank()) return
+        val host = Uri.parse(baseUrl).host ?: return
+        Thread {
+            var p = wsPortCached
+            try {
+                val conn = (java.net.URL("$baseUrl/api/game/ws-info").openConnection() as java.net.HttpURLConnection)
+                conn.connectTimeout = 2000
+                conn.readTimeout = 2000
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val j = JSONObject(body)
+                    val wp = j.optInt("ws_port", 0)
+                    if (wp > 0) {
+                        p = wp
+                        wsPortCached = wp
+                    }
+                }
+            } catch (_: Exception) {}
+            handler.post { onReady(host, p) }
+        }.start()
+    }
+
+    private fun connectRemoteWs() {
+        remoteWsClient?.close()
+        remoteWsClient = null
+        tvRemoteStatus.text = "Подключение..."
+        fetchWsPortThen { host, port ->
+            if (remoteScreen.visibility != View.VISIBLE) return@fetchWsPortThen
+            val client = SimpleWsClient(
+                host = host,
+                port = port,
+                roomCode = remoteTargetRoom,
+                accountId = currentAccountId.ifBlank { deviceId },
+                nickname = deviceNickname,
+                onOpen = {
+                    handler.post {
+                        val label = if (remoteTargetRoom == "gor_remote_pc") "ПК" else "ТВ"
+                        tvRemoteStatus.text = "Подключено ($label)"
+                    }
+                },
+                onClose = {
+                    handler.post {
+                        if (remoteScreen.visibility == View.VISIBLE) {
+                            tvRemoteStatus.text = "Отключено"
+                        }
+                    }
+                }
+            )
+            remoteWsClient = client
+            client.connect()
+        }
+    }
+
+    private fun sendRemoteKey(key: String) {
+        sendRemoteJson(JSONObject().apply {
+            put("type", "remote_key")
+            put("key", key)
+        })
+    }
+
+    private fun sendRemoteJson(obj: JSONObject) {
+        val c = remoteWsClient ?: return
+        if (c.isConnected) c.sendText(obj.toString())
+    }
+
+    private fun startTvRemoteReceiver() {
+        if (!isTvDevice || baseUrl.isBlank()) return
+        if (tvReceiverWs?.isConnected == true) return
+        tvReceiverWs?.close()
+        fetchWsPortThen { host, port ->
+            val client = SimpleWsClient(
+                host = host,
+                port = port,
+                roomCode = "gor_remote_tv",
+                accountId = currentAccountId.ifBlank { deviceId },
+                nickname = "TV_" + deviceNickname,
+                onMessage = { raw ->
+                    try {
+                        val msg = JSONObject(raw)
+                        handler.post { handleTvRemoteCommand(msg) }
+                    } catch (_: Exception) {}
+                }
+            )
+            tvReceiverWs = client
+            client.connect()
+        }
+    }
+
+    private fun handleTvRemoteCommand(msg: JSONObject) {
+        val type = msg.optString("type")
+        when (type) {
+            "remote_pad" -> {
+                val action = msg.optString("action", "move")
+                val w = window.decorView.width.coerceAtLeast(1280).toFloat()
+                val h = window.decorView.height.coerceAtLeast(720).toFloat()
+                if (action == "move") {
+                    tvCursorX = (tvCursorX + msg.optDouble("dx", 0.0).toFloat()).coerceIn(0f, w - 18f)
+                    tvCursorY = (tvCursorY + msg.optDouble("dy", 0.0).toFloat()).coerceIn(0f, h - 18f)
+                    tvCursorView.x = tvCursorX
+                    tvCursorView.y = tvCursorY
+                    tvCursorView.visibility = View.VISIBLE
+                    handler.removeCallbacks(tvCursorHideRunnable)
+                    handler.postDelayed(tvCursorHideRunnable, 4000)
+                } else if (action == "click") {
+                    val downTime = android.os.SystemClock.uptimeMillis()
+                    val evDown = android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, tvCursorX, tvCursorY, 0)
+                    val evUp = android.view.MotionEvent.obtain(downTime, downTime + 40, android.view.MotionEvent.ACTION_UP, tvCursorX, tvCursorY, 0)
+                    window.decorView.dispatchTouchEvent(evDown)
+                    window.decorView.dispatchTouchEvent(evUp)
+                    evDown.recycle()
+                    evUp.recycle()
+                }
+            }
+            "remote_key" -> {
+                when (msg.optString("key").uppercase()) {
+                    "UP" -> dispatchTvKey(KeyEvent.KEYCODE_DPAD_UP)
+                    "DOWN" -> dispatchTvKey(KeyEvent.KEYCODE_DPAD_DOWN)
+                    "LEFT" -> dispatchTvKey(KeyEvent.KEYCODE_DPAD_LEFT)
+                    "RIGHT" -> dispatchTvKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+                    "OK", "ENTER" -> dispatchTvKey(KeyEvent.KEYCODE_DPAD_CENTER)
+                    "BACK", "ESC" -> onBackPressedDispatcher.onBackPressed()
+                    "HOME" -> {
+                        if (browserScreen.visibility == View.VISIBLE) closeBrowser()
+                        if (gameScreen.visibility == View.VISIBLE) closeGame()
+                        if (playerScreen.visibility == View.VISIBLE) closePlayer()
+                        showScreen(libraryScreen)
+                    }
+                    "PLAY_PAUSE" -> {
+                        val p = player
+                        if (p != null && playerScreen.visibility == View.VISIBLE) {
+                            if (p.isPlaying) p.pause() else p.play()
+                        } else {
+                            dispatchTvKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                        }
+                    }
+                    "VOL_UP" -> {
+                        val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                        am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, android.media.AudioManager.FLAG_SHOW_UI)
+                    }
+                    "VOL_DOWN" -> {
+                        val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                        am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, android.media.AudioManager.FLAG_SHOW_UI)
+                    }
+                    "MUTE" -> {
+                        val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                        am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_TOGGLE_MUTE, android.media.AudioManager.FLAG_SHOW_UI)
+                    }
+                    "FULLSCREEN" -> setFullscreen(!isFullscreen)
+                    "BACKSPACE" -> dispatchTvKey(KeyEvent.KEYCODE_DEL)
+                }
+            }
+            "remote_text" -> {
+                val txt = msg.optString("text", "")
+                if (txt.isNotEmpty()) {
+                    val focused = currentFocus
+                    if (focused is EditText) {
+                        focused.append(txt)
+                    } else if (browserScreen.visibility == View.VISIBLE) {
+                        val safe = JSONObject.quote(txt)
+                        browserWebView.evaluateJavascript(
+                            "(function(){var a=document.activeElement;if(a&&('value' in a)){a.value+=$safe;a.dispatchEvent(new Event('input',{bubbles:true}));}})();",
+                            null
+                        )
+                    }
+                }
+            }
+            "remote_joy" -> {
+                val down = msg.optBoolean("down", true)
+                val code = when (msg.optString("key").uppercase()) {
+                    "UP" -> KeyEvent.KEYCODE_DPAD_UP
+                    "DOWN" -> KeyEvent.KEYCODE_DPAD_DOWN
+                    "LEFT" -> KeyEvent.KEYCODE_DPAD_LEFT
+                    "RIGHT" -> KeyEvent.KEYCODE_DPAD_RIGHT
+                    "A" -> KeyEvent.KEYCODE_BUTTON_A
+                    "B" -> KeyEvent.KEYCODE_BUTTON_B
+                    "X" -> KeyEvent.KEYCODE_BUTTON_X
+                    "Y" -> KeyEvent.KEYCODE_BUTTON_Y
+                    "START" -> KeyEvent.KEYCODE_ENTER
+                    "SELECT" -> KeyEvent.KEYCODE_TAB
+                    else -> 0
+                }
+                if (code != 0) {
+                    val act = if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+                    window.decorView.dispatchKeyEvent(KeyEvent(act, code))
+                }
+            }
+        }
+    }
+
+    private fun dispatchTvKey(keyCode: Int) {
+        window.decorView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        window.decorView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
     private fun buildGameContextJson(): JSONObject = JSONObject().apply {
         put("server", baseUrl)
         put("account_id", currentAccountId)
@@ -835,6 +1260,7 @@ class MainActivity : AppCompatActivity() {
                 when {
                     isFullscreen -> setFullscreen(false)
                     accountsScreen.visibility == View.VISIBLE -> closeAccountsScreen()
+                    remoteScreen.visibility == View.VISIBLE -> closeRemoteScreen()
                     browserScreen.visibility == View.VISIBLE -> {
                         if (browserWebView.canGoBack()) browserWebView.goBack() else closeBrowser()
                     }
@@ -2215,9 +2641,11 @@ class MainActivity : AppCompatActivity() {
     private fun showScreen(target: View) {
         connectScreen.visibility = if (target === connectScreen) View.VISIBLE else View.GONE
         libraryScreen.visibility = if (target === libraryScreen) View.VISIBLE else View.GONE
+        if (target === libraryScreen && isTvDevice) startTvRemoteReceiver()
         playerScreen.visibility = if (target === playerScreen) View.VISIBLE else View.GONE
         gameScreen.visibility = if (target === gameScreen) View.VISIBLE else View.GONE
         browserScreen.visibility = if (target === browserScreen) View.VISIBLE else View.GONE
+        remoteScreen.visibility = if (target === remoteScreen) View.VISIBLE else View.GONE
         accountsScreen.visibility = if (target === accountsScreen) View.VISIBLE else View.GONE
     }
 
@@ -2741,6 +3169,8 @@ class MainActivity : AppCompatActivity() {
         player = null
         gameWebView.destroy()
         browserWebView.destroy()
+        remoteWsClient?.close()
+        tvReceiverWs?.close()
         super.onDestroy()
     }
 }
