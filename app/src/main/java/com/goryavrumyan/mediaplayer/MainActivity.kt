@@ -3236,7 +3236,7 @@ class MainActivity : AppCompatActivity() {
             title = title,
             desc = "Передано с устройства",
             group = "Загрузки",
-            groupColor = null,
+            groupColor = getColor(R.color.accent),
             durationSec = 0L,
             thumbUrl = null,
             streamUrl = fullUrl,
