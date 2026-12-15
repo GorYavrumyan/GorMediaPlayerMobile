@@ -623,7 +623,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openLocalBrowser(initialQuery: String = "") {
         if (baseUrl.isBlank()) {
-            toast("Сначала подключитесь к серверу Gor Media Center")
+            Toast.makeText(this, "Сначала подключитесь к серверу Gor Media Center", Toast.LENGTH_SHORT).show()
             return
         }
         stopMediaAndGame()
